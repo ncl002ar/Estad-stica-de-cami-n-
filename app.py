@@ -232,7 +232,7 @@ def _build_nomina_lookup(nomina_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 6):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 8):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -596,13 +596,10 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
             u_clean_num[col_time] = np.nan
 
     # Extraer Tiempo Retorno y KMS Retorno de cualquier fila del viaje (en el nuevo formato vienen en la última fila CD - Carga)
-    ret_map = (
-        u_clean_num.groupby("Id Viaje", as_index=False)
-        .agg(
-            _kms_ret_trip=("KMS_Retorno_num", "first"),
-            _t_ret_trip=("Tiempo Retorno", "first"),
-        )
-    )
+    kms_ret_col = u_clean_num["KMS_Retorno_num"] if "KMS_Retorno_num" in u_clean_num.columns else pd.Series(np.nan, index=u_clean_num.index)
+    t_ret_col = u_clean_num["Tiempo Retorno"] if "Tiempo Retorno" in u_clean_num.columns else pd.Series(np.nan, index=u_clean_num.index)
+    ret_kms_s = kms_ret_col.groupby(u_clean_num["Id Viaje"]).first()
+    ret_t_s = t_ret_col.groupby(u_clean_num["Id Viaje"]).first()
 
     # Identificar secuencia de CD - Carga: 1 = CD Origen (Carga), >1 = Fila retorno (se descarta tras rescatar retorno)
     u_clean_num["cd_seq"] = np.where(
@@ -611,10 +608,8 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
         0,
     )
     u_clean_num = u_clean_num[~((u_clean_num["Tipo de Zona"] == "CD - Carga") & (u_clean_num["cd_seq"] > 1))].copy()
-    u_clean_num = u_clean_num.merge(ret_map, on="Id Viaje", how="left")
-    u_clean_num["KMS_Retorno_num"] = u_clean_num["KMS_Retorno_num"].fillna(u_clean_num["_kms_ret_trip"])
-    u_clean_num["Tiempo Retorno"] = u_clean_num["Tiempo Retorno"].fillna(u_clean_num["_t_ret_trip"])
-    u_clean_num.drop(columns=["_kms_ret_trip", "_t_ret_trip"], inplace=True)
+    u_clean_num["KMS_Retorno_num"] = u_clean_num["Id Viaje"].map(ret_kms_s).astype(float)
+    u_clean_num["Tiempo Retorno"] = u_clean_num["Id Viaje"].map(ret_t_s).astype(float)
 
     u_clean_num = u_clean_num.merge(a_trans_map, on=["Operacion", "Ref_Clean"], how="left")
     u_clean_num["Transportista"] = u_clean_num["Transportista"].fillna("Sin dato WMS")
