@@ -232,7 +232,7 @@ def _build_nomina_lookup(nomina_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 5):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 6):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -585,10 +585,15 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
     # tiempos ni kms de retorno para excluir viajes de la base limpia.
     u_clean_num = u_valid.copy()
     for col_num in ["KMS Parada", "Velocidad Real Calculada", "KMS Total Viaje", "KMS Retorno"]:
-        u_clean_num[col_num + "_num"] = _to_float_safe(u_clean_num[col_num])
+        if col_num in u_clean_num.columns:
+            u_clean_num[col_num + "_num"] = _to_float_safe(u_clean_num[col_num])
+        else:
+            u_clean_num[col_num + "_num"] = np.nan
     for col_time in ["Tiempo de Estadia", "Tiempo en Viaje", "Tiempo Retorno", "Cantidad Visitas"]:
         if col_time in u_clean_num.columns:
             u_clean_num[col_time] = _to_float_safe(u_clean_num[col_time])
+        else:
+            u_clean_num[col_time] = np.nan
 
     # Extraer Tiempo Retorno y KMS Retorno de cualquier fila del viaje (en el nuevo formato vienen en la última fila CD - Carga)
     ret_map = (
