@@ -232,7 +232,7 @@ def _build_nomina_lookup(nomina_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 4):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 5):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -590,13 +590,26 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
         if col_time in u_clean_num.columns:
             u_clean_num[col_time] = _to_float_safe(u_clean_num[col_time])
 
-    # Identificar secuencia de CD - Carga: 1 = CD Origen (Carga), >1 = Fila retorno (se descarta por completo)
+    # Extraer Tiempo Retorno y KMS Retorno de cualquier fila del viaje (en el nuevo formato vienen en la última fila CD - Carga)
+    ret_map = (
+        u_clean_num.groupby("Id Viaje", as_index=False)
+        .agg(
+            _kms_ret_trip=("KMS_Retorno_num", "first"),
+            _t_ret_trip=("Tiempo Retorno", "first"),
+        )
+    )
+
+    # Identificar secuencia de CD - Carga: 1 = CD Origen (Carga), >1 = Fila retorno (se descarta tras rescatar retorno)
     u_clean_num["cd_seq"] = np.where(
         u_clean_num["Tipo de Zona"] == "CD - Carga",
         u_clean_num.groupby(["Id Viaje", "Tipo de Zona"]).cumcount() + 1,
         0,
     )
     u_clean_num = u_clean_num[~((u_clean_num["Tipo de Zona"] == "CD - Carga") & (u_clean_num["cd_seq"] > 1))].copy()
+    u_clean_num = u_clean_num.merge(ret_map, on="Id Viaje", how="left")
+    u_clean_num["KMS_Retorno_num"] = u_clean_num["KMS_Retorno_num"].fillna(u_clean_num["_kms_ret_trip"])
+    u_clean_num["Tiempo Retorno"] = u_clean_num["Tiempo Retorno"].fillna(u_clean_num["_t_ret_trip"])
+    u_clean_num.drop(columns=["_kms_ret_trip", "_t_ret_trip"], inplace=True)
 
     u_clean_num = u_clean_num.merge(a_trans_map, on=["Operacion", "Ref_Clean"], how="left")
     u_clean_num["Transportista"] = u_clean_num["Transportista"].fillna("Sin dato WMS")
@@ -616,11 +629,24 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
         u_clean_num["Satelital"] = "Sin dato"
         u_clean_num["Empresa_Flota"] = "Sin dato"
 
-    for col_vol in ["Total Bultos", "Formato Equivalentes", "Apertura Puerta Trasera", "Cierre Puerta Trasera", "Minutos Apertura y Cierre"]:
+    for col_vol in ["Total Bultos", "Formato Equivalentes", "Minutos Apertura y Cierre"]:
         if col_vol in u_clean_num.columns:
             u_clean_num[col_vol + "_num"] = _to_float_safe(u_clean_num[col_vol])
         else:
             u_clean_num[col_vol + "_num"] = np.nan
+
+    # Parseo de timestamps de puerta trasera (vienen en UTC; se ajustan +3h a hora local Argentina UTC-3)
+    if "Apertura Puerta Trasera" in u_clean_num.columns:
+        ap_raw = pd.to_datetime(u_clean_num["Apertura Puerta Trasera"], format="%d/%m/%Y %H:%M:%S", errors="coerce")
+        u_clean_num["dt_apertura_puerta"] = ap_raw + pd.Timedelta(hours=3)
+    else:
+        u_clean_num["dt_apertura_puerta"] = pd.NaT
+
+    if "Cierre Puerta Trasera" in u_clean_num.columns:
+        ci_raw = pd.to_datetime(u_clean_num["Cierre Puerta Trasera"], format="%d/%m/%Y %H:%M:%S", errors="coerce")
+        u_clean_num["dt_cierre_puerta"] = ci_raw + pd.Timedelta(hours=3)
+    else:
+        u_clean_num["dt_cierre_puerta"] = pd.NaT
     u_clean_num["Mes_Label"] = u_clean_num["Fecha_Reparto"].dt.strftime("%Y-%m").fillna("Sin fecha")
     u_clean_num["Semana_Sort"] = u_clean_num["Fecha_Reparto"].dt.to_period("W").dt.start_time
     u_clean_num["Semana_Label"] = np.where(
@@ -749,8 +775,8 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
             "Cantidad Visitas",
             "Total Bultos_num",
             "Formato Equivalentes_num",
-            "Apertura Puerta Trasera_num",
-            "Cierre Puerta Trasera_num",
+            "dt_apertura_puerta",
+            "dt_cierre_puerta",
             "Minutos Apertura y Cierre_num",
             "visita_efectiva",
         ]
@@ -2960,6 +2986,27 @@ with tab2:
             )
 
         df_gps_time = gps_filt.copy()
+        ops_t2_chart_disp = (
+            sorted(df_gps_time["Operacion"].dropna().astype(int).unique().tolist())
+            if not df_gps_time.empty
+            else []
+        )
+        default_ops_t2_chart = [op for op in ops_t2_chart_disp if op not in (504, 508)]
+        if not default_ops_t2_chart:
+            default_ops_t2_chart = ops_t2_chart_disp
+
+        ops_t2_chart_sel = st.multiselect(
+            "CDs incluidos en los gráficos de esta solapa (por defecto excluye CD 504 y CD 508):",
+            options=ops_t2_chart_disp,
+            default=default_ops_t2_chart,
+            format_func=lambda x: f"CD {x}",
+            placeholder="Seleccioná al menos un CD",
+            key="s2_chart_ops_excl_sel",
+        )
+        if ops_t2_chart_sel and not df_gps_time.empty:
+            df_gps_time = df_gps_time[df_gps_time["Operacion"].isin(ops_t2_chart_sel)].copy()
+        elif not ops_t2_chart_sel:
+            df_gps_time = df_gps_time.iloc[0:0].copy()
 
         if gran_gps == "Día" and not df_gps_time.empty:
             sems_gps_disp = (
@@ -3955,8 +4002,28 @@ with tab3:
         med_bultos_s3 = float(st_clean_s3["Total Bultos_num"].median()) if ok_vis_s3 > 0 else 0.0
         bultos_hora_s3 = (6000.0 / med_min_100b) if med_min_100b > 0 else 0.0
 
-        # Sensor de puerta trasera (pre-conectado para cuando UNIGIS active el dato)
-        puerta_activa_cnt = int((st_clean_s3["Minutos Apertura y Cierre_num"].fillna(0) > 0).sum()) if ok_vis_s3 > 0 else 0
+        # Sensor de puerta trasera (timestamps ajustados de UTC a hora local Argentina UTC-3)
+        if ok_vis_s3 > 0 and "dt_apertura_puerta" in st_clean_s3.columns and "dt_cierre_puerta" in st_clean_s3.columns:
+            _esp_raw = (st_clean_s3["dt_apertura_puerta"] - st_clean_s3["dt_ini_real"]).dt.total_seconds() / 60.0
+            _desc_raw = (st_clean_s3["dt_cierre_puerta"] - st_clean_s3["dt_apertura_puerta"]).dt.total_seconds() / 60.0
+            _egr_raw = (st_clean_s3["dt_fin_real"] - st_clean_s3["dt_cierre_puerta"]).dt.total_seconds() / 60.0
+            _valid_door_mask = (
+                st_clean_s3["dt_apertura_puerta"].notna()
+                & st_clean_s3["dt_cierre_puerta"].notna()
+                & st_clean_s3["dt_ini_real"].notna()
+                & st_clean_s3["dt_fin_real"].notna()
+                & (_desc_raw >= 2.0)
+                & (_esp_raw >= -2.0)
+                & (_egr_raw >= -2.0)
+            )
+            st_door_ok = st_clean_s3[_valid_door_mask].copy()
+            st_door_ok["Fase1_Espera_min"] = _esp_raw[_valid_door_mask].clip(lower=0.0)
+            st_door_ok["Fase2_Descarga_min"] = _desc_raw[_valid_door_mask]
+            st_door_ok["Fase3_Egreso_min"] = _egr_raw[_valid_door_mask].clip(lower=0.0)
+            puerta_activa_cnt = int(len(st_door_ok))
+        else:
+            st_door_ok = pd.DataFrame()
+            puerta_activa_cnt = 0
 
         k3_1, k3_2, k3_3, k3_4 = st.columns([1.25, 1.20, 1.20, 1.15])
         with k3_1:
@@ -3994,16 +4061,17 @@ with tab3:
             )
         with k3_4:
             if puerta_activa_cnt > 0:
-                med_desc_efectiva = float(
-                    st_clean_s3[st_clean_s3["Minutos Apertura y Cierre_num"] > 0]["Minutos Apertura y Cierre_num"].median()
-                )
+                med_f1_esp = float(st_door_ok["Fase1_Espera_min"].median())
+                med_f2_desc = float(st_door_ok["Fase2_Descarga_min"].median())
+                med_f3_egr = float(st_door_ok["Fase3_Egreso_min"].median())
+                pct_cob_puerta = (puerta_activa_cnt / ok_vis_s3 * 100) if ok_vis_s3 > 0 else 0.0
                 st.markdown(
                     _kpi_card_html(
                         "Descarga Efectiva (Puerta)",
-                        f"{med_desc_efectiva:.0f} min",
-                        f"Con sensor activo en {_fmt_int(puerta_activa_cnt)} paradas",
+                        f"{med_f2_desc:.0f} min",
+                        f"Espera: {med_f1_esp:.0f}m  |  Egreso: {med_f3_egr:.0f}m",
                         "#16a34a",
-                        "Fase 2: Apertura a Cierre puerta trasera",
+                        f"Sensor válido en <b>{_fmt_int(puerta_activa_cnt)}</b> par. ({_fmt_pct(pct_cob_puerta)})",
                     ),
                     unsafe_allow_html=True,
                 )
@@ -4012,7 +4080,7 @@ with tab3:
                     _kpi_card_html(
                         "Fases Puerta Trasera",
                         "Sensor en 0",
-                        "Pendiente activación en UNIGIS",
+                        "Sin registros válidos de puerta en el filtro",
                         "#64748b",
                         "Pre-conectado: Espera + Descarga + Egreso",
                     ),
@@ -4234,18 +4302,110 @@ with tab3:
                 },
             )
 
-            with st.expander("🚪 Fases de Estadía en Tienda (Sensor Puerta Trasera)", expanded=False):
-                st.markdown(
-                    """
-                    Cuando UNIGIS active la telemetría de puerta trasera (`Apertura Puerta Trasera` y `Cierre Puerta Trasera`),
-                    este bloque abrirá automáticamente cada estadía en sus **3 fases operativas**:
-                    1. **Fase 1 — Espera / Recepción en Tienda:** `Apertura Puerta Trasera − Inicio Horario Visita Real` *(demora hasta que abren cortina/reciben)*.
-                    2. **Fase 2 — Descarga Efectiva:** `Minutos Apertura y Cierre` *(tiempo real de descarga física de mercadería)*.
-                    3. **Fase 3 — Cierre Documental y Egreso:** `Fecha Hora Salida − Cierre Puerta Trasera` *(demora de remito/firma y salida de geocerca)*.
-                    """
-                )
-                if puerta_activa_cnt == 0:
-                    st.info("Estado actual del archivo UNIGIS: las 3 columnas de puerta trasera vienen en `0` en el 100% de las paradas.")
+            with st.expander("🚪 Fases de Estadía en Tienda (Sensor Puerta Trasera: Espera + Descarga + Egreso)", expanded=(puerta_activa_cnt > 0)):
+                if puerta_activa_cnt > 0:
+                    st.caption(
+                        "Desglose operativo sobre las paradas limpias con sensor de puerta válido (timestamps de puerta convertidos automáticamente de **UTC a hora Argentina UTC-3** "
+                        "y filtrando aperturas de prueba `< 2 min`)."
+                    )
+                    dp_dim_map = {
+                        "Operación (CD)": "Operacion",
+                        "Tipo de Viaje (Directo / Compartido / Rutas)": "Tipo_Viaje",
+                        "Categoría (Cercana vs. Lejana)": "Categoria",
+                        "Tipo de Vehículo (Nómina)": "Tipo_Vehiculo",
+                    }
+                    dp_dim_lbl = st.selectbox(
+                        "Agrupar fases de puerta por:",
+                        options=list(dp_dim_map.keys()),
+                        index=0,
+                        key="s3_door_dim_sel",
+                    )
+                    dp_col = dp_dim_map[dp_dim_lbl]
+
+                    df_d_grp = st_door_ok.copy()
+                    df_d_tot_grp = st_clean_s3.copy()
+                    if dp_col == "Operacion":
+                        df_d_grp[dp_col] = "CD " + df_d_grp[dp_col].astype(str)
+                        df_d_tot_grp[dp_col] = "CD " + df_d_tot_grp[dp_col].astype(str)
+                    else:
+                        df_d_grp[dp_col] = df_d_grp[dp_col].fillna("Sin dato").astype(str)
+                        df_d_tot_grp[dp_col] = df_d_tot_grp[dp_col].fillna("Sin dato").astype(str)
+
+                    tot_clean_by_grp = df_d_tot_grp.groupby(dp_col).size().to_dict()
+                    door_rows = []
+                    for k_d, g_d in df_d_grp.groupby(dp_col):
+                        n_tot_d = int(tot_clean_by_grp.get(k_d, len(g_d)))
+                        n_ok_d = int(len(g_d))
+                        m_f1 = float(g_d["Fase1_Espera_min"].median())
+                        m_f2 = float(g_d["Fase2_Descarga_min"].median())
+                        m_f3 = float(g_d["Fase3_Egreso_min"].median())
+                        m_est_d = float(g_d["Tiempo de Estadia"].median())
+                        pct_prod_d = round((m_f2 / m_est_d * 100), 1) if m_est_d > 0 else 0.0
+                        door_rows.append(
+                            {
+                                dp_dim_lbl: k_d,
+                                "Paradas Limpias": n_tot_d,
+                                "Con Sensor Puerta": n_ok_d,
+                                "% Cob. Puerta": round((n_ok_d / n_tot_d * 100) if n_tot_d > 0 else 0.0, 1),
+                                "Med. Espera / Recepción (min)": round(m_f1, 1),
+                                "Med. Descarga Efectiva (min)": round(m_f2, 1),
+                                "Med. Cierre y Egreso (min)": round(m_f3, 1),
+                                "Med. Estadía Total (min)": round(m_est_d, 0),
+                                "% Tiempo Descarga": pct_prod_d,
+                            }
+                        )
+                    df_door_res = pd.DataFrame(door_rows).sort_values("Con Sensor Puerta", ascending=False)
+                    if not df_door_res.empty:
+                        fig_door = go.Figure()
+                        fig_door.add_trace(
+                            go.Bar(
+                                x=df_door_res[dp_dim_lbl],
+                                y=df_door_res["Med. Espera / Recepción (min)"],
+                                name="1. Espera / Recepción",
+                                marker_color="#f59e0b",
+                                text=[f"{v:.0f}m" for v in df_door_res["Med. Espera / Recepción (min)"]],
+                                textposition="inside",
+                            )
+                        )
+                        fig_door.add_trace(
+                            go.Bar(
+                                x=df_door_res[dp_dim_lbl],
+                                y=df_door_res["Med. Descarga Efectiva (min)"],
+                                name="2. Descarga Efectiva (Puerta)",
+                                marker_color="#16a34a",
+                                text=[f"{v:.0f}m" for v in df_door_res["Med. Descarga Efectiva (min)"]],
+                                textposition="inside",
+                            )
+                        )
+                        fig_door.add_trace(
+                            go.Bar(
+                                x=df_door_res[dp_dim_lbl],
+                                y=df_door_res["Med. Cierre y Egreso (min)"],
+                                name="3. Cierre y Egreso",
+                                marker_color="#1d4ed8",
+                                text=[f"{v:.0f}m" for v in df_door_res["Med. Cierre y Egreso (min)"]],
+                                textposition="inside",
+                            )
+                        )
+                        fig_door.update_layout(
+                            barmode="stack",
+                            height=340,
+                            margin=dict(l=20, r=20, t=30, b=20),
+                            yaxis_title="Minutos (Mediana por Fase)",
+                            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+                        )
+                        st.plotly_chart(fig_door, use_container_width=True)
+                        st.dataframe(
+                            df_door_res,
+                            use_container_width=True,
+                            hide_index=True,
+                            column_config={
+                                "% Cob. Puerta": st.column_config.NumberColumn("% Cob. Puerta", format="%.1f%%"),
+                                "% Tiempo Descarga": st.column_config.NumberColumn("% Tiempo Descarga", format="%.1f%%"),
+                            },
+                        )
+                else:
+                    st.info("No hay registros válidos de sensor de puerta trasera para los filtros activos.")
 
             st.session_state["_s3_seg_summary"] = df_seg_summary
 
