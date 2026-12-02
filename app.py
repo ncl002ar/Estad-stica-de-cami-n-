@@ -232,7 +232,7 @@ def _build_nomina_lookup(nomina_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 9):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 10):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -596,7 +596,7 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
             u_clean_num[col_time] = np.nan
 
     # Extraer Tiempo Retorno y KMS Retorno de cualquier fila del viaje (en el nuevo formato vienen en la última fila CD - Carga)
-    kms_ret_col = u_clean_num["KMS_Retorno_num"] if "KMS_Retorno_num" in u_clean_num.columns else pd.Series(np.nan, index=u_clean_num.index)
+    kms_ret_col = u_clean_num["KMS Retorno_num"] if "KMS Retorno_num" in u_clean_num.columns else pd.Series(np.nan, index=u_clean_num.index)
     t_ret_col = u_clean_num["Tiempo Retorno"] if "Tiempo Retorno" in u_clean_num.columns else pd.Series(np.nan, index=u_clean_num.index)
     ret_kms_s = kms_ret_col.groupby(u_clean_num["Id Viaje"]).first()
     ret_t_s = t_ret_col.groupby(u_clean_num["Id Viaje"]).first()
@@ -4124,15 +4124,31 @@ with tab3:
         p25_f3 = float(np.percentile(st_door_ok["Fase3_Egreso_min"], 25)) if puerta_activa_cnt > 0 else 0.0
         p75_f3 = float(np.percentile(st_door_ok["Fase3_Egreso_min"], 75)) if puerta_activa_cnt > 0 else 0.0
 
-        k3_1, k3_2, k3_3, k3_4 = st.columns([1.25, 1.05, 1.05, 1.05])
+        puerta_muestra_str = (
+            f" · {_fmt_int(puerta_activa_cnt)} tiendas ({_fmt_pct(pct_cob_puerta)})"
+            if puerta_activa_cnt > 0
+            else ""
+        )
+        k3_0, k3_1, k3_2, k3_3, k3_4 = st.columns([1.22, 1.05, 1.05, 1.05, 1.05])
+        with k3_0:
+            st.markdown(
+                _kpi_card_html(
+                    "Base Limpia Estadías",
+                    _fmt_int(ok_vis_s3),
+                    f"{_fmt_pct(pct_ret_s3)} de {_fmt_int(tot_vis_s3)} visitas OK ({_fmt_int(excl_vis_s3)} excl.)",
+                    "#16a34a" if pct_ret_s3 >= 90 else "#d97706",
+                    f"Piso: <b>{clean_stats_s3['corta']}</b> | Techo: <b>{clean_stats_s3['larga']}</b> | Solape: <b>{clean_stats_s3['solape']}</b>",
+                ),
+                unsafe_allow_html=True,
+            )
         with k3_1:
             st.markdown(
                 _kpi_card_html(
-                    "Estadía Total en Tienda",
+                    "Mediana Estadía en Tienda",
                     f"{med_est_s3:.0f} min",
-                    f"Base limpia: {_fmt_int(ok_vis_s3)} tiendas ({_fmt_pct(pct_ret_s3)} de {_fmt_int(tot_vis_s3)})",
+                    f"P25: {p25_est_s3:.0f} min  |  P75: {p75_est_s3:.0f} min",
                     "#1d4ed8",
-                    f"P25: <b>{p25_est_s3:.0f}m</b> | P75: <b>{p75_est_s3:.0f}m</b> | P90: <b>{p90_est_s3:.0f}m</b>",
+                    f"Percentil 90 (crítico): <b>{p90_est_s3:.0f} min</b>",
                 ),
                 unsafe_allow_html=True,
             )
@@ -4141,9 +4157,9 @@ with tab3:
                 _kpi_card_html(
                     "1. Espera / Recepción",
                     f"{med_f1_esp:.1f} min" if puerta_activa_cnt > 0 else "S/D",
-                    f"P25: {p25_f1:.0f} min  |  P75: {p75_f1:.0f} min" if puerta_activa_cnt > 0 else "Sin registros de puerta",
+                    f"P25: {p25_f1:.0f} min  |  P75: {p75_f1:.0f} min" if puerta_activa_cnt > 0 else "Sin datos de puerta",
                     "#d97706",
-                    f"Llegada tienda -> Apertura puerta ({_fmt_pct(pct_cob_puerta)} cob.)",
+                    f"Llegada tienda -> Apertura puerta{puerta_muestra_str}",
                 ),
                 unsafe_allow_html=True,
             )
@@ -4152,9 +4168,9 @@ with tab3:
                 _kpi_card_html(
                     "2. Descarga Efectiva",
                     f"{med_f2_desc:.1f} min" if puerta_activa_cnt > 0 else "S/D",
-                    f"P25: {p25_f2:.0f} min  |  P75: {p75_f2:.0f} min" if puerta_activa_cnt > 0 else "Sin registros de puerta",
+                    f"P25: {p25_f2:.0f} min  |  P75: {p75_f2:.0f} min" if puerta_activa_cnt > 0 else "Sin datos de puerta",
                     "#16a34a",
-                    f"Apertura -> Cierre puerta ({_fmt_int(puerta_activa_cnt)} tiendas)",
+                    f"Apertura -> Cierre puerta{puerta_muestra_str}",
                 ),
                 unsafe_allow_html=True,
             )
@@ -4163,9 +4179,9 @@ with tab3:
                 _kpi_card_html(
                     "3. Cierre y Egreso",
                     f"{med_f3_egr:.1f} min" if puerta_activa_cnt > 0 else "S/D",
-                    f"P25: {p25_f3:.0f} min  |  P75: {p75_f3:.0f} min" if puerta_activa_cnt > 0 else "Sin registros de puerta",
+                    f"P25: {p25_f3:.0f} min  |  P75: {p75_f3:.0f} min" if puerta_activa_cnt > 0 else "Sin datos de puerta",
                     "#0f172a",
-                    "Cierre puerta -> Salida geocerca tienda",
+                    f"Cierre puerta -> Salida tienda{puerta_muestra_str}",
                 ),
                 unsafe_allow_html=True,
             )
