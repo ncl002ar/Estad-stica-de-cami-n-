@@ -232,7 +232,7 @@ def _build_nomina_lookup(nomina_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 15):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 16):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -1397,13 +1397,13 @@ def build_estadias_excel(df_seg, df_rank, df_clean_st) -> bytes:
     return output.getvalue()
 
 
-def build_camiones_excel(df_vp, df_vs, df_vr, df_vmax, df_mat_est, df_rank_int, df_tramos_clean) -> bytes:
+def build_camiones_excel(df_vp, df_vs, df_vr, df_vr_u, df_mat_est, df_rank_int, df_tramos_clean) -> bytes:
     output = io.BytesIO()
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
-        df_vp.to_excel(writer, sheet_name="1_Vel_Entre_Paradas", index=False)
+        df_vp.to_excel(writer, sheet_name="1_Vel_Entre_Tiendas", index=False)
         df_vs.to_excel(writer, sheet_name="2_Vel_Deposito_Salida", index=False)
-        df_vr.to_excel(writer, sheet_name="3_Vel_Deposito_Llegada", index=False)
-        df_vmax.to_excel(writer, sheet_name="4_Vel_Maxima_P95", index=False)
+        df_vr.to_excel(writer, sheet_name="3_Vel_Retorno_Real_2V", index=False)
+        df_vr_u.to_excel(writer, sheet_name="4_Vel_Retorno_UNIGIS", index=False)
         df_mat_est.to_excel(writer, sheet_name="5_Estadias_CD_x_Camion", index=False)
         df_rank_int.to_excel(writer, sheet_name="6_Ranking_Internos", index=False)
         df_tramos_clean.to_excel(writer, sheet_name="7_Base_Limpia_Tramos", index=False)
@@ -4967,22 +4967,22 @@ with tab4:
         with kv3:
             st.markdown(
                 _kpi_card_html(
-                    "Velocidad Depósito Llegada (Real)",
+                    "Velocidad Retorno Real (2+ Vueltas)",
                     f"{med_lleg_real:.1f} km/h",
                     f"Muestra 2+V: {_fmt_int(len(lleg_real_s))} / {_fmt_int(tot_ret_2v)} ({_fmt_pct(pct_ret_real_rep)})",
                     "#0f172a",
-                    f"Est. UNIGIS (1ªV): <b>{med_lleg_u:.1f} km/h</b> ({_fmt_int(len(lleg_u_s))}/{_fmt_int(tot_ret_u)} · {_fmt_pct(pct_ret_u_rep)})",
+                    "Salida Últ. Tienda -> Entrada CD siguiente vuelta",
                 ),
                 unsafe_allow_html=True,
             )
         with kv4:
             st.markdown(
                 _kpi_card_html(
-                    "Velocidad Máxima (P95 / P98)",
-                    f"{p95_vel_flota:.0f} km/h",
-                    f"Muestra total: {_fmt_int(ok_tr_v)} / {_fmt_int(tot_tr_raw)} ({_fmt_pct(pct_ret_v)})",
-                    "#d97706",
-                    f"Percentil 98: <b>{p98_vel_flota:.0f} km/h</b> (referencia alarmas GPS)",
+                    "Velocidad Retorno UNIGIS",
+                    f"{med_lleg_u:.1f} km/h",
+                    f"Muestra: {_fmt_int(len(lleg_u_s))} / {_fmt_int(tot_ret_u)} viajes ({_fmt_pct(pct_ret_u_rep)})",
+                    "#7c3aed",
+                    "KMS Retorno / Tiempo Retorno (todas las vueltas)",
                 ),
                 unsafe_allow_html=True,
             )
@@ -5015,10 +5015,9 @@ with tab4:
                     "Vel. Entre Tiendas (km/h)": round(float(s_ent.median()), 1) if len(s_ent) > 0 else None,
                     "Vel. Depósito Salida (km/h)": round(float(s_sal.median()), 1) if len(s_sal) > 0 else None,
                     "Vel. Llegada Real 2+V (km/h)": round(float(s_lleg_r.median()), 1) if len(s_lleg_r) > 0 else None,
-                    "Vel. Llegada Est. UNIGIS (km/h)": round(float(s_lleg_u.median()), 1) if len(s_lleg_u) > 0 else None,
-                    "Vel. Máxima P95 (km/h)": round(float(np.percentile(sub_c["Vel_Calculada"], 95)), 0) if len(sub_c) > 0 else None,
+                    "Vel. Llegada UNIGIS (km/h)": round(float(s_lleg_u.median()), 1) if len(s_lleg_u) > 0 else None,
                     "Tramos Limpios / Totales": f"{len(sub_c):,} / {tot_c_raw:,} ({pct_tr_c:.0f}%)".replace(",", "."),
-                    "Retornos Reales / Est. UNIGIS": f"{len(sub_rr):,} reales / {len(sub_ru):,} UNIGIS".replace(",", "."),
+                    "Retornos Reales / UNIGIS": f"{len(sub_rr):,} reales / {len(sub_ru):,} UNIGIS".replace(",", "."),
                 }
             )
         if cat_comp_rows:
@@ -5096,15 +5095,13 @@ with tab4:
         mat_vs = _build_vel_matrix(df_vs_src, df_vs_tot, "Vel_Calculada", "median")
         mat_vr = _build_vel_matrix(tr_ret_real, tr_multi_tot, "Vel_Retorno_Real", "median")
         mat_vr_u = _build_vel_matrix(tr_ret_u, tr_trips_cat, "Vel_Retorno_UNIGIS", "median")
-        mat_vmax = _build_vel_matrix(tr_clean, all_stores_cat, "Vel_Calculada", "percentile", p_val=95)
 
-        vtab1, vtab2, vtab3, vtab3b, vtab4 = st.tabs(
+        vtab1, vtab2, vtab3, vtab4 = st.tabs(
             [
                 "🛣️ Velocidad Entre Tiendas (Tienda -> Tienda)",
                 "🏭 Velocidad Depósito Salida (CD -> 1ª Tienda)",
                 "🔄 Llegada Depósito Real (2+ Vueltas)",
-                "📐 Llegada Depósito Estimada (UNIGIS)",
-                "⚡ Velocidad Máxima (Percentil 95)",
+                "📐 Velocidad Retorno UNIGIS (Todos los Viajes)",
             ]
         )
 
@@ -5123,16 +5120,12 @@ with tab4:
             )
             st.dataframe(mat_vr, use_container_width=True, hide_index=True)
 
-        with vtab3b:
+        with vtab4:
             st.caption(
-                "**Estimación de velocidad de retorno según cierres reportados por UNIGIS** (`KMS Retorno / Tiempo Retorno` en los viajes donde el sistema registró el cierre en depósito; "
-                "sirve como referencia para estimar el retorno en días de 1 sola vuelta)."
+                "**Velocidad de Retorno según UNIGIS (independiente de si es 1ª o 2ª vuelta):** calculada como **`KMS Retorno / (Tiempo Retorno / 60)`** "
+                "sobre todos los viajes válidos con cierre reportado en UNIGIS (sin `Error en finalizacion` y dentro de los límites de velocidad y tiempo)."
             )
             st.dataframe(mat_vr_u, use_container_width=True, hide_index=True)
-
-        with vtab4:
-            st.caption("Percentil 95 de velocidad real observada por tipo de vehículo y operación.")
-            st.dataframe(mat_vmax, use_container_width=True, hide_index=True)
 
         st.divider()
 
@@ -5532,7 +5525,7 @@ with tab4:
                     mat_vp,
                     mat_vs,
                     mat_vr,
-                    mat_vmax,
+                    mat_vr_u,
                     mat_display_s4,
                     df_rk_internos,
                     tr_clean_exp,
