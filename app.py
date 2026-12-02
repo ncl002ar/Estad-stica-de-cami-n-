@@ -232,7 +232,7 @@ def _build_nomina_lookup(nomina_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 10):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 15):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -596,10 +596,18 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
             u_clean_num[col_time] = np.nan
 
     # Extraer Tiempo Retorno y KMS Retorno de cualquier fila del viaje (en el nuevo formato vienen en la última fila CD - Carga)
-    kms_ret_col = u_clean_num["KMS Retorno_num"] if "KMS Retorno_num" in u_clean_num.columns else pd.Series(np.nan, index=u_clean_num.index)
-    t_ret_col = u_clean_num["Tiempo Retorno"] if "Tiempo Retorno" in u_clean_num.columns else pd.Series(np.nan, index=u_clean_num.index)
-    ret_kms_s = kms_ret_col.groupby(u_clean_num["Id Viaje"]).first()
-    ret_t_s = t_ret_col.groupby(u_clean_num["Id Viaje"]).first()
+    kms_ret_col = (
+        u_clean_num["KMS Retorno_num"]
+        if "KMS Retorno_num" in u_clean_num.columns
+        else pd.Series(np.nan, index=u_clean_num.index)
+    )
+    t_ret_col = (
+        u_clean_num["Tiempo Retorno"]
+        if "Tiempo Retorno" in u_clean_num.columns
+        else pd.Series(np.nan, index=u_clean_num.index)
+    )
+    ret_kms_s = kms_ret_col.dropna().groupby(u_clean_num.loc[kms_ret_col.notna(), "Id Viaje"]).first()
+    ret_t_s = t_ret_col.dropna().groupby(u_clean_num.loc[t_ret_col.notna(), "Id Viaje"]).first()
 
     # Identificar secuencia de CD - Carga: 1 = CD Origen (Carga), >1 = Fila retorno (se descarta tras rescatar retorno)
     u_clean_num["cd_seq"] = np.where(
@@ -609,6 +617,7 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
     )
     u_clean_num = u_clean_num[~((u_clean_num["Tipo de Zona"] == "CD - Carga") & (u_clean_num["cd_seq"] > 1))].copy()
     u_clean_num["KMS_Retorno_num"] = u_clean_num["Id Viaje"].map(ret_kms_s).astype(float)
+    u_clean_num["KMS Retorno_num"] = u_clean_num["KMS_Retorno_num"]
     u_clean_num["Tiempo Retorno"] = u_clean_num["Id Viaje"].map(ret_t_s).astype(float)
 
     u_clean_num = u_clean_num.merge(a_trans_map, on=["Operacion", "Ref_Clean"], how="left")
@@ -1297,34 +1306,62 @@ def _build_grouped_boxplot_cached(
 def _render_searchable_dataframe(
     df: pd.DataFrame,
     key: str,
-    placeholder: str = "🔍 Buscar por CD, tienda, interno, dominio, viaje, transportista...",
+    placeholder: str = "🔍 Filtrar por columna...",
     column_config: dict | None = None,
 ):
     if df is None or df.empty:
         st.dataframe(df, use_container_width=True, hide_index=True, column_config=column_config)
         return
-    q_col1, q_col2 = st.columns([2.4, 1.0])
-    with q_col1:
-        q_txt = st.text_input(
-            "Buscar en tabla:",
-            value="",
-            placeholder=placeholder,
-            label_visibility="collapsed",
-            key=f"search_{key}",
-        ).strip()
-    df_show = df
-    if q_txt:
-        tokens = [t for t in q_txt.lower().split() if t]
-        str_df = df.astype(str).apply(lambda col: col.str.lower())
-        mask_all = pd.Series(True, index=df.index)
-        for tok in tokens:
-            mask_tok = pd.Series(False, index=df.index)
-            for c_name in str_df.columns:
-                mask_tok = mask_tok | str_df[c_name].str.contains(tok, regex=False, na=False)
-            mask_all = mask_all & mask_tok
-        df_show = df[mask_all]
-    with q_col2:
-        st.caption(f"Mostrando **{len(df_show):,}** de **{len(df):,}** filas".replace(",", "."))
+
+    df_show = df.copy()
+    cols = list(df_show.columns)
+
+    with st.expander("🔎 Filtrar por columna (títulos de la tabla)", expanded=False):
+        n_per_row = 4
+        for i in range(0, len(cols), n_per_row):
+            row_cols = cols[i : i + n_per_row]
+            ui_cols = st.columns(len(row_cols))
+            for ui_c, col_name in zip(ui_cols, row_cols):
+                ser = df_show[col_name]
+                n_uniq = ser.nunique(dropna=True)
+                with ui_c:
+                    if (not pd.api.types.is_numeric_dtype(ser)) or (n_uniq <= 150):
+                        opts = sorted(
+                            [str(v) for v in ser.dropna().unique() if str(v).strip() != ""],
+                            key=lambda x: (0, int(x)) if x.isdigit() else (1, x),
+                        )
+                        sel_vals = st.multiselect(
+                            col_name,
+                            options=opts,
+                            default=[],
+                            placeholder="Todos",
+                            key=f"colf_{key}_{col_name}",
+                        )
+                        if sel_vals:
+                            df_show = df_show[df_show[col_name].astype(str).isin(set(sel_vals))]
+                    else:
+                        txt_num = st.text_input(
+                            f"{col_name} (ej. >60 o 15)",
+                            value="",
+                            placeholder="Todos",
+                            key=f"colf_{key}_{col_name}",
+                        ).strip()
+                        if txt_num:
+                            try:
+                                if txt_num.startswith(">="):
+                                    df_show = df_show[pd.to_numeric(df_show[col_name], errors="coerce") >= float(txt_num[2:])]
+                                elif txt_num.startswith("<="):
+                                    df_show = df_show[pd.to_numeric(df_show[col_name], errors="coerce") <= float(txt_num[2:])]
+                                elif txt_num.startswith(">"):
+                                    df_show = df_show[pd.to_numeric(df_show[col_name], errors="coerce") > float(txt_num[1:])]
+                                elif txt_num.startswith("<"):
+                                    df_show = df_show[pd.to_numeric(df_show[col_name], errors="coerce") < float(txt_num[1:])]
+                                else:
+                                    df_show = df_show[df_show[col_name].astype(str).str.contains(txt_num, case=False, regex=False, na=False)]
+                            except ValueError:
+                                df_show = df_show[df_show[col_name].astype(str).str.contains(txt_num, case=False, regex=False, na=False)]
+
+    st.caption(f"Mostrando **{len(df_show):,}** de **{len(df):,}** filas".replace(",", "."))
     st.dataframe(df_show, use_container_width=True, hide_index=True, column_config=column_config)
 
 
@@ -4883,6 +4920,20 @@ with tab4:
         lleg_real_s = tr_ret_real["Vel_Retorno_Real"]
         lleg_u_s = tr_ret_u["Vel_Retorno_UNIGIS"]
 
+        # Totales por tipo de tramo para calcular % de representatividad en las 4 tarjetas KPI
+        all_st_kpi = dq_stores_filt if cat_v_sel == "Todas" else dq_stores_filt[dq_stores_filt["Categoria"] == cat_v_sel]
+        tr_trips_kpi = dq_trips_filt if cat_v_sel == "Todas" else dq_trips_filt[dq_trips_filt["Categoria"] == cat_v_sel]
+
+        tot_sal_cd = int((all_st_kpi["Orden Visita Tienda"] == 1).sum())
+        tot_ent_par = int((all_st_kpi["Orden Visita Tienda"] > 1).sum())
+        tot_ret_2v = int(tr_trips_kpi["Tiempo_Retorno_Real_min"].notna().sum()) if "Tiempo_Retorno_Real_min" in tr_trips_kpi.columns else 0
+        tot_ret_u = int(len(tr_trips_kpi))
+
+        pct_ent_rep = (len(ent_par_s) / tot_ent_par * 100) if tot_ent_par > 0 else 0.0
+        pct_sal_rep = (len(sal_cd_s) / tot_sal_cd * 100) if tot_sal_cd > 0 else 0.0
+        pct_ret_real_rep = (len(lleg_real_s) / tot_ret_2v * 100) if tot_ret_2v > 0 else 0.0
+        pct_ret_u_rep = (len(lleg_u_s) / tot_ret_u * 100) if tot_ret_u > 0 else 0.0
+
         med_sal_cd = float(sal_cd_s.median()) if len(sal_cd_s) > 0 else 0.0
         med_ent_par = float(ent_par_s.median()) if len(ent_par_s) > 0 else 0.0
         med_lleg_real = float(lleg_real_s.median()) if len(lleg_real_s) > 0 else 0.0
@@ -4896,9 +4947,9 @@ with tab4:
                 _kpi_card_html(
                     "Velocidad Entre Tiendas",
                     f"{med_ent_par:.1f} km/h",
-                    f"Mediana en {_fmt_int(len(ent_par_s))} tramos Tienda->Tienda",
+                    f"Muestra: {_fmt_int(len(ent_par_s))} / {_fmt_int(tot_ent_par)} ({_fmt_pct(pct_ent_rep)})",
                     "#16a34a",
-                    f"Base limpia: <b>{_fmt_int(ok_tr_v)}</b> tramos ({_fmt_pct(pct_ret_v)})",
+                    f"Tienda -> Tienda (faltan {_fmt_int(max(0, tot_ent_par - len(ent_par_s)))})",
                 ),
                 unsafe_allow_html=True,
             )
@@ -4907,9 +4958,9 @@ with tab4:
                 _kpi_card_html(
                     "Velocidad Depósito Salida",
                     f"{med_sal_cd:.1f} km/h",
-                    f"Mediana en {_fmt_int(len(sal_cd_s))} tramos CD->1ª Tienda",
+                    f"Muestra: {_fmt_int(len(sal_cd_s))} / {_fmt_int(tot_sal_cd)} ({_fmt_pct(pct_sal_rep)})",
                     "#1d4ed8",
-                    "Camión cargado saliendo del CD",
+                    f"CD -> 1ª Tienda (faltan {_fmt_int(max(0, tot_sal_cd - len(sal_cd_s)))})",
                 ),
                 unsafe_allow_html=True,
             )
@@ -4918,9 +4969,9 @@ with tab4:
                 _kpi_card_html(
                     "Velocidad Depósito Llegada (Real)",
                     f"{med_lleg_real:.1f} km/h",
-                    f"Real 2+ vueltas: {_fmt_int(len(lleg_real_s))} retornos (Últ. Tienda -> CD)",
+                    f"Muestra 2+V: {_fmt_int(len(lleg_real_s))} / {_fmt_int(tot_ret_2v)} ({_fmt_pct(pct_ret_real_rep)})",
                     "#0f172a",
-                    f"Estimado UNIGIS (1ª vuelta): <b>{med_lleg_u:.1f} km/h</b> ({_fmt_int(len(lleg_u_s))} cierres)",
+                    f"Est. UNIGIS (1ªV): <b>{med_lleg_u:.1f} km/h</b> ({_fmt_int(len(lleg_u_s))}/{_fmt_int(tot_ret_u)} · {_fmt_pct(pct_ret_u_rep)})",
                 ),
                 unsafe_allow_html=True,
             )
@@ -4929,9 +4980,9 @@ with tab4:
                 _kpi_card_html(
                     "Velocidad Máxima (P95 / P98)",
                     f"{p95_vel_flota:.0f} km/h",
-                    f"Percentil 98: {p98_vel_flota:.0f} km/h",
+                    f"Muestra total: {_fmt_int(ok_tr_v)} / {_fmt_int(tot_tr_raw)} ({_fmt_pct(pct_ret_v)})",
                     "#d97706",
-                    "Referencia operativa para alarmas GPS",
+                    f"Percentil 98: <b>{p98_vel_flota:.0f} km/h</b> (referencia alarmas GPS)",
                 ),
                 unsafe_allow_html=True,
             )
