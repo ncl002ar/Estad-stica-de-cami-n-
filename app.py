@@ -232,7 +232,7 @@ def _build_nomina_lookup(nomina_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 8):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 9):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -533,7 +533,7 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
 
     # Mantenemos nuestra logica exacta:
     # - 0 tiendas visitadas en todo el viaje => Falla GPS / Unidad (Viaje Ciego)
-    # - >=1 tienda visitada en el viaje pero esta parada no => Falla Geozona (Parcial)
+    # - >=1 tienda visitada en el viaje pero esta tienda no => Falla Geozona (Parcial)
     stores_gps["Visitadas_En_IdViaje"] = stores_gps.groupby("Id Viaje")["visita_efectiva"].transform("sum").astype(int)
 
     conds_gps = [
@@ -655,7 +655,7 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
         "Sin semana",
     )
 
-    # Parseo de timestamps reales para detectar solapamientos horarios entre paradas consecutivas
+    # Parseo de timestamps reales para detectar solapamientos horarios entre tiendas consecutivas
     u_clean_num["dt_ini_real"] = pd.to_datetime(
         u_clean_num["Inicio Horario Visita Real"], format="%d/%m/%Y %H:%M:%S", errors="coerce"
     )
@@ -678,6 +678,14 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
     )
 
     is_st = u_clean_num["Tipo de Zona"].isin(["Tienda", "Sin zona"])
+    st_sorted_for_last = u_clean_num[is_st].sort_values(["Id Viaje", "Orden Visita Tienda", "dt_fin_real"])
+    st_last_map = (
+        st_sorted_for_last.groupby("Id Viaje", as_index=False)
+        .agg(
+            Ult_Tienda_Cod=("Tienda_Cod", "last"),
+            Fin_Ult_Tienda_Trip=("dt_fin_real", "last"),
+        )
+    )
     st_comp_map = (
         u_clean_num[is_st]
         .groupby("Id Viaje", as_index=False)
@@ -686,6 +694,7 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
             Tiendas_OK_Viaje=("visita_efectiva", lambda s: int(s.sum())),
             Sum_KMS_Paradas=("KMS Parada_num", "sum"),
         )
+        .merge(st_last_map, on="Id Viaje", how="left")
     )
     st_comp_map["Todas_Tiendas_OK"] = (
         (st_comp_map["Tiendas_Plan_Viaje"] > 0)
@@ -725,6 +734,69 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
     dq_trips["Tiendas_Plan_Viaje"] = dq_trips["Tiendas_Plan_Viaje"].fillna(0).astype(int)
     dq_trips["Tiendas_OK_Viaje"] = dq_trips["Tiendas_OK_Viaje"].fillna(0).astype(int)
     dq_trips["Viaje_Completo_Base"] = dq_trips["CD_Origen_OK"] & dq_trips["Todas_Tiendas_OK"]
+
+    # Cálculo de Retorno Real entre 1ª y 2ª+ vuelta en el mismo día (Salida Última Tienda -> Entrada CD siguiente viaje)
+    dq_trips["_dt_ini_cd_tmp"] = pd.to_datetime(dq_trips["Ini_CD_Origen"], format="%d/%m/%Y %H:%M:%S", errors="coerce")
+    dq_trips["_dt_sort_ret"] = dq_trips["_dt_ini_cd_tmp"].fillna(
+        pd.to_datetime(dq_trips["Fecha_Reparto"].dt.strftime("%Y-%m-%d") + " " + dq_trips["Hora_Reparto"].astype(str), errors="coerce")
+    )
+    ic_ret = _clean_int_str(dq_trips["Interno"]).fillna(dq_trips["Interno"].fillna("").astype(str).str.strip())
+    dom_ret = dq_trips["Dominio"].fillna("S/D").astype(str).str.strip().str.upper().str.replace(" ", "", regex=False)
+    dq_trips["_unit_ret_key"] = np.where(ic_ret.isin(["", "0", "S/D", "NAN", "None"]), dom_ret, ic_ret)
+
+    dq_trips = dq_trips.sort_values(["Operacion", "Fecha_Reparto", "_unit_ret_key", "_dt_sort_ret"]).reset_index(drop=True)
+    next_ref_s = dq_trips.groupby(["Operacion", "Fecha_Reparto", "_unit_ret_key"])["Ref_Clean"].shift(-1)
+    next_ini_cd_s = dq_trips.groupby(["Operacion", "Fecha_Reparto", "_unit_ret_key"])["_dt_ini_cd_tmp"].shift(-1)
+
+    has_next_vuelta = next_ref_s.notna() & (dq_trips["Ref_Clean"] != next_ref_s)
+    t_ret_real_min = np.where(
+        has_next_vuelta,
+        (next_ini_cd_s - dq_trips["Fin_Ult_Tienda_Trip"]).dt.total_seconds() / 60.0,
+        np.nan,
+    )
+    dq_trips["Tiempo_Retorno_Real_min"] = pd.Series(t_ret_real_min, index=dq_trips.index).round(1)
+    dq_trips["Ref_Siguiente_Vuelta"] = np.where(has_next_vuelta, next_ref_s, np.nan)
+
+    # Distancia de retorno asociada (directa UNIGIS > mediana histórica retorno tienda > mediana histórica ida tienda > KMS_Total directo)
+    ret_unigis_lut = (
+        dq_trips.dropna(subset=["KMS_Retorno", "Ult_Tienda_Cod"])
+        .groupby(["Operacion", "Ult_Tienda_Cod"])["KMS_Retorno"]
+        .median()
+    )
+    st_1ra_ida = u_clean_num[(u_clean_num["Tipo de Zona"] == "Tienda") & (u_clean_num["Orden Visita Tienda"] == 1)].copy()
+    st_1ra_ida = st_1ra_ida[st_1ra_ida["KMS Parada_num"].fillna(0) >= 0.5]
+    ida_unigis_lut = st_1ra_ida.groupby(["Operacion", "Tienda_Cod"])["KMS Parada_num"].median()
+
+    pair_idx_ret = dq_trips.set_index(["Operacion", "Ult_Tienda_Cod"]).index
+    kms_hist_ret_s = pd.Series(pair_idx_ret.map(ret_unigis_lut), index=dq_trips.index, dtype=float)
+    kms_hist_ida_s = pd.Series(pair_idx_ret.map(ida_unigis_lut), index=dq_trips.index, dtype=float)
+    kms_1tienda_s = pd.Series(
+        np.where(dq_trips["Tiendas_Plan_Viaje"] == 1, dq_trips["KMS_Total"], np.nan),
+        index=dq_trips.index,
+        dtype=float,
+    )
+    dq_trips["KMS_Retorno_Est_km"] = (
+        dq_trips["KMS_Retorno"]
+        .fillna(kms_hist_ret_s)
+        .fillna(kms_hist_ida_s)
+        .fillna(kms_1tienda_s)
+    ).round(2)
+    dq_trips["Fuente_KMS_Retorno"] = np.select(
+        [
+            dq_trips["KMS_Retorno"].notna(),
+            kms_hist_ret_s.notna(),
+            kms_hist_ida_s.notna(),
+            kms_1tienda_s.notna(),
+        ],
+        [
+            "KMS Retorno UNIGIS directo",
+            "Mediana hist. retorno tienda",
+            "Mediana hist. ida CD->Tienda",
+            "KMS Total viaje directo (1 tienda)",
+        ],
+        default="Sin referencia distancia",
+    )
+    dq_trips.drop(columns=["_dt_ini_cd_tmp", "_dt_sort_ret", "_unit_ret_key"], inplace=True)
 
     # Clasificar Tipo de Viaje segun cantidad de tiendas planificadas en Id Viaje
     dq_trips["Tipo_Viaje"] = np.select(
@@ -829,7 +901,7 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
                 st_clean_default["Orden Visita Tienda"] == 3,
                 st_clean_default["Orden Visita Tienda"] >= 4,
             ],
-            ["1ª Parada", "2ª Parada", "3ª Parada", "4ª+ Parada"],
+            ["1ª Tienda", "2ª Tienda", "3ª Tienda", "4ª+ Tienda"],
             default="Sin orden",
         )
     else:
@@ -1184,24 +1256,16 @@ def _build_grouped_boxplot_cached(
                 rd[sub_col] = keys[1]
 
             if summary_mode == "estadias":
-                g_prod = grp[grp["Total Bultos_num"].fillna(0) >= 20]
-                m100 = (
-                    float((g_prod["Tiempo de Estadia"] / (g_prod["Total Bultos_num"] / 100.0)).median())
-                    if len(g_prod) > 0
-                    else np.nan
-                )
                 rd.update(
                     {
-                        "Paradas Totales": n_tot,
-                        "Paradas Limpias": n_ok,
+                        "Tiendas Totales": n_tot,
+                        "Tiendas Limpias": n_ok,
                         "% Represent.": pct_rep,
-                        "Mediana Bultos": round(float(grp["Total Bultos_num"].median()), 0),
                         "P25 (min)": round(float(np.percentile(s_val, 25)), 0),
                         "Mediana (min)": round(float(s_val.median()), 0),
                         "P75 (min)": round(float(np.percentile(s_val, 75)), 0),
                         "P90 (min)": round(float(np.percentile(s_val, 90)), 0),
                         "Media (min)": round(float(s_val.mean()), 1),
-                        "Min / 100 Bultos": round(m100, 1) if pd.notna(m100) else None,
                     }
                 )
             elif summary_mode == "viajes":
@@ -1227,6 +1291,41 @@ def _build_grouped_boxplot_cached(
             df_res = df_res.sort_values("_ord").drop(columns=["_ord"])
 
     return fig, df_res
+
+
+
+def _render_searchable_dataframe(
+    df: pd.DataFrame,
+    key: str,
+    placeholder: str = "🔍 Buscar por CD, tienda, interno, dominio, viaje, transportista...",
+    column_config: dict | None = None,
+):
+    if df is None or df.empty:
+        st.dataframe(df, use_container_width=True, hide_index=True, column_config=column_config)
+        return
+    q_col1, q_col2 = st.columns([2.4, 1.0])
+    with q_col1:
+        q_txt = st.text_input(
+            "Buscar en tabla:",
+            value="",
+            placeholder=placeholder,
+            label_visibility="collapsed",
+            key=f"search_{key}",
+        ).strip()
+    df_show = df
+    if q_txt:
+        tokens = [t for t in q_txt.lower().split() if t]
+        str_df = df.astype(str).apply(lambda col: col.str.lower())
+        mask_all = pd.Series(True, index=df.index)
+        for tok in tokens:
+            mask_tok = pd.Series(False, index=df.index)
+            for c_name in str_df.columns:
+                mask_tok = mask_tok | str_df[c_name].str.contains(tok, regex=False, na=False)
+            mask_all = mask_all & mask_tok
+        df_show = df[mask_all]
+    with q_col2:
+        st.caption(f"Mostrando **{len(df_show):,}** de **{len(df):,}** filas".replace(",", "."))
+    st.dataframe(df_show, use_container_width=True, hide_index=True, column_config=column_config)
 
 
 def build_audit_excel(df_gap, df_solo_tms, df_store_diff, df_dup, df_inv) -> bytes:
@@ -1358,7 +1457,7 @@ def _clean_estadias_cached(
             st_clean["Orden Visita Tienda"] == 3,
             st_clean["Orden Visita Tienda"] >= 4,
         ],
-        ["1ª Parada", "2ª Parada", "3ª Parada", "4ª+ Parada"],
+        ["1ª Tienda", "2ª Tienda", "3ª Tienda", "4ª+ Tienda"],
         default="Sin orden",
     )
     stats = {
@@ -1389,13 +1488,11 @@ def _rank_tiendas_s3_cached(
         "Visitas Totales",
         "Visitas Limpias",
         "% Represent.",
-        "Mediana Bultos",
         "Mediana Est. (min)",
         "P90 Est. (min)",
         "Mediana del Segmento (min)",
-        "Base Segmento (Tiendas / Paradas)",
+        "Base Segmento (Tiendas / Registros)",
         "Demora Extra (min)",
-        "Min / 100 Bultos",
     ]
     if st_clean_s3.empty:
         return pd.DataFrame(columns=cols_out)
@@ -1452,7 +1549,6 @@ def _rank_tiendas_s3_cached(
 
     agg_main = rk_sub.groupby(["Operacion", "Tienda_Cod"], as_index=False).agg(
         Visitas_Limpias=("Tiempo de Estadia", "count"),
-        Mediana_Bultos=("Total Bultos_num", "median"),
         Mediana_Est=("Tiempo de Estadia", "median"),
         P90_Est=("Tiempo de Estadia", lambda s: float(np.percentile(s.dropna(), 90))),
         Med_Seg_Val=("Mediana_Seg", "mean"),
@@ -1462,14 +1558,6 @@ def _rank_tiendas_s3_cached(
     )
     agg_main = agg_main.merge(tot_cnt_df, on=["Operacion", "Tienda_Cod"], how="left")
     agg_main["Visitas_Totales"] = agg_main["Visitas_Totales"].fillna(agg_main["Visitas_Limpias"]).astype(int)
-
-    prod_sub = rk_sub[rk_sub["Total Bultos_num"].fillna(0) >= 20].copy()
-    if not prod_sub.empty:
-        prod_sub["_m100"] = prod_sub["Tiempo de Estadia"] / (prod_sub["Total Bultos_num"] / 100.0)
-        m100_agg = prod_sub.groupby(["Operacion", "Tienda_Cod"], as_index=False)["_m100"].median()
-        agg_main = agg_main.merge(m100_agg, on=["Operacion", "Tienda_Cod"], how="left")
-    else:
-        agg_main["_m100"] = np.nan
 
     agg_main["CD"] = agg_main["Operacion"].astype(int).astype(str)
     agg_main["Tienda"] = agg_main["Tienda_Cod"].astype(str)
@@ -1482,13 +1570,11 @@ def _rank_tiendas_s3_cached(
         (agg_main["Visitas Limpias"] / agg_main["Visitas Totales"] * 100).round(1),
         100.0,
     )
-    agg_main["Mediana Bultos"] = agg_main["Mediana_Bultos"].round(0)
     agg_main["Mediana Est. (min)"] = agg_main["Mediana_Est"].round(0)
     agg_main["P90 Est. (min)"] = agg_main["P90_Est"].round(0)
     agg_main["Mediana del Segmento (min)"] = agg_main["Med_Seg_Val"].round(1)
-    agg_main["Base Segmento (Tiendas / Paradas)"] = agg_main["Base_Seg_Main"]
+    agg_main["Base Segmento (Tiendas / Registros)"] = agg_main["Base_Seg_Main"]
     agg_main["Demora Extra (min)"] = (agg_main["Mediana_Est"] - agg_main["Med_Seg_Val"]).round(1)
-    agg_main["Min / 100 Bultos"] = agg_main["_m100"].round(1)
 
     return agg_main[cols_out].sort_values("Demora Extra (min)", ascending=False).reset_index(drop=True)
 
@@ -1509,8 +1595,8 @@ def _rank_internos_s4_cached(
         "Dominio",
         "Tipo Camión",
         "Satelital",
-        "Paradas Totales",
-        "Paradas Limpias",
+        "Tiendas Totales",
+        "Tiendas Limpias",
         "% Represent.",
         "Mediana Bultos",
         "Mediana Est. (min)",
@@ -1518,7 +1604,7 @@ def _rank_internos_s4_cached(
         "Mediana Tipo Camión (min)",
         "Base Tipo Camión (Internos / Paradas)",
         "Demora Extra (min)",
-        "Vel. Entre Paradas (km/h)",
+        "Vel. Entre Tiendas (km/h)",
         "Min / 100 Bultos",
     ]
     if st_clean_s3.empty:
@@ -1551,7 +1637,7 @@ def _rank_internos_s4_cached(
         + " par.)"
     )
 
-    # Paradas Totales por unidad
+    # Tiendas Totales por unidad
     tot_b = df_all_s3.copy()
     tot_b["_unit"] = _unit_id(tot_b)
     if filtro_cd_int != "Todos":
@@ -1606,7 +1692,7 @@ def _rank_internos_s4_cached(
 
     # Velocidad mediana entre paradas por unidad
     if not tr_clean_all.empty:
-        tr_u = tr_clean_all[tr_clean_all["Tramo_Tipo"] == "Entre Paradas (Tienda -> Tienda)"].copy()
+        tr_u = tr_clean_all[tr_clean_all["Tramo_Tipo"] == "Entre Tiendas (Tienda -> Tienda)"].copy()
         if not tr_u.empty:
             tr_u["_unit"] = _unit_id(tr_u)
             vel_u = (
@@ -1623,11 +1709,11 @@ def _rank_internos_s4_cached(
     agg_u["CD"] = agg_u["Operacion"].astype(int).astype(str)
     agg_u["Interno"] = agg_u["_unit"].astype(str)
     agg_u["Tipo Camión"] = agg_u["Tipo_Camion"]
-    agg_u["Paradas Totales"] = agg_u["Paradas_Totales"]
-    agg_u["Paradas Limpias"] = agg_u["Paradas_Limpias"].astype(int)
+    agg_u["Tiendas Totales"] = agg_u["Paradas_Totales"]
+    agg_u["Tiendas Limpias"] = agg_u["Paradas_Limpias"].astype(int)
     agg_u["% Represent."] = np.where(
-        agg_u["Paradas Totales"] > 0,
-        (agg_u["Paradas Limpias"] / agg_u["Paradas Totales"] * 100).round(1),
+        agg_u["Tiendas Totales"] > 0,
+        (agg_u["Tiendas Limpias"] / agg_u["Tiendas Totales"] * 100).round(1),
         100.0,
     )
     agg_u["Mediana Bultos"] = agg_u["Mediana_Bultos"].round(0)
@@ -1636,7 +1722,7 @@ def _rank_internos_s4_cached(
     agg_u["Mediana Tipo Camión (min)"] = agg_u["Med_Veh_Val"].round(1)
     agg_u["Base Tipo Camión (Internos / Paradas)"] = agg_u["Base_Veh_Main"]
     agg_u["Demora Extra (min)"] = (agg_u["Mediana_Est"] - agg_u["Med_Veh_Val"]).round(1)
-    agg_u["Vel. Entre Paradas (km/h)"] = agg_u["_vel_med"].round(1)
+    agg_u["Vel. Entre Tiendas (km/h)"] = agg_u["_vel_med"].round(1)
     agg_u["Min / 100 Bultos"] = agg_u["_m100"].round(1)
 
     return agg_u[cols_out].sort_values("Demora Extra (min)", ascending=False).reset_index(drop=True)
@@ -1734,7 +1820,7 @@ def _clean_tramos_s4_cached(
     tr_st["Tramo_Tipo"] = np.where(
         tr_st["Orden Visita Tienda"] == 1,
         "Salida Depósito (CD -> 1ª Tienda)",
-        "Entre Paradas (Tienda -> Tienda)",
+        "Entre Tiendas (Tienda -> Tienda)",
     )
 
     r_dist_v = tr_st["KMS Parada_num"].isna() | (tr_st["KMS Parada_num"] < float(min_dist_v))
@@ -1769,18 +1855,35 @@ def _clean_tramos_s4_cached(
     ).round(1)
 
     max_ret_vec_v = np.where(dq_trips_filt["Categoria"] == "Lejana", max_ret_cerc_v * 2, max_ret_cerc_v)
-    tr_ret = dq_trips_filt[
+
+    # A. Retorno REAL medido entre vueltas (Salida Última Tienda -> Entrada CD del siguiente viaje del mismo Interno/día)
+    t_real_ret = dq_trips_filt["Tiempo_Retorno_Real_min"] if "Tiempo_Retorno_Real_min" in dq_trips_filt.columns else pd.Series(np.nan, index=dq_trips_filt.index)
+    kms_est_ret = dq_trips_filt["KMS_Retorno_Est_km"] if "KMS_Retorno_Est_km" in dq_trips_filt.columns else dq_trips_filt["KMS_Retorno"]
+    tr_ret_real = dq_trips_filt[
+        (kms_est_ret.fillna(0) >= float(min_dist_v))
+        & (t_real_ret.fillna(0) >= 5.0)
+        & (t_real_ret.fillna(0) <= max_ret_vec_v)
+    ].copy()
+    tr_ret_real["Tiempo_Retorno_Real_min"] = t_real_ret.loc[tr_ret_real.index]
+    tr_ret_real["KMS_Retorno_Est_km"] = kms_est_ret.loc[tr_ret_real.index]
+    tr_ret_real["Vel_Retorno_Real"] = (tr_ret_real["KMS_Retorno_Est_km"] / (tr_ret_real["Tiempo_Retorno_Real_min"] / 60.0)).round(1)
+    tr_ret_real_clean = tr_ret_real[
+        (tr_ret_real["Vel_Retorno_Real"] >= float(min_vel_v)) & (tr_ret_real["Vel_Retorno_Real"] <= float(max_vel_v))
+    ].copy()
+
+    # B. Retorno Reportado UNIGIS (cuando UNIGIS cerró el viaje en depósito y reportó Tiempo Retorno + KMS Retorno)
+    tr_ret_u = dq_trips_filt[
         (~dq_trips_filt["obs_err_fin"])
         & (dq_trips_filt["KMS_Retorno"].fillna(0) >= float(min_dist_v))
         & (dq_trips_filt["Tiempo_Retorno"].fillna(0) > 0)
         & (dq_trips_filt["Tiempo_Retorno"].fillna(0) <= max_ret_vec_v)
     ].copy()
-    tr_ret["Vel_Retorno"] = (tr_ret["KMS_Retorno"] / (tr_ret["Tiempo_Retorno"] / 60.0)).round(1)
-    tr_ret_clean_all = tr_ret[
-        (tr_ret["Vel_Retorno"] >= float(min_vel_v)) & (tr_ret["Vel_Retorno"] <= float(max_vel_v))
+    tr_ret_u["Vel_Retorno_UNIGIS"] = (tr_ret_u["KMS_Retorno"] / (tr_ret_u["Tiempo_Retorno"] / 60.0)).round(1)
+    tr_ret_u_clean = tr_ret_u[
+        (tr_ret_u["Vel_Retorno_UNIGIS"] >= float(min_vel_v)) & (tr_ret_u["Vel_Retorno_UNIGIS"] <= float(max_vel_v))
     ].copy()
 
-    return tr_st, tr_clean_all, tr_ret_clean_all
+    return tr_st, tr_clean_all, tr_ret_real_clean, tr_ret_u_clean
 
 
 @st.cache_data(show_spinner=False, max_entries=2, ttl=600)
@@ -2265,7 +2368,7 @@ with tab1:
                 "Tiendas WMS": t_wms_tot,
                 "En TMS": t_ambos,
                 "Faltan x Viaje": t_faltan_v,
-                "Faltan x Parada": t_faltan_m,
+                "Faltan x Tienda": t_faltan_m,
                 "% Cob. Tiendas": round(cob_t_glob, 2),
             }
         )
@@ -2285,7 +2388,7 @@ with tab1:
                     "Tiendas WMS": df_resumen_op["Tiendas WMS"].sum(),
                     "En TMS": df_resumen_op["En TMS"].sum(),
                     "Faltan x Viaje": df_resumen_op["Faltan x Viaje"].sum(),
-                    "Faltan x Parada": df_resumen_op["Faltan x Parada"].sum(),
+                    "Faltan x Tienda": df_resumen_op["Faltan x Tienda"].sum(),
                     "% Cob. Tiendas": round(pct_cob_tiendas_global, 2),
                 }
             ]
@@ -2313,7 +2416,7 @@ with tab1:
                 "Tiendas WMS": st.column_config.NumberColumn("Tiendas WMS", format="%d", width="small"),
                 "En TMS": st.column_config.NumberColumn("En TMS", format="%d", width="small"),
                 "Faltan x Viaje": st.column_config.NumberColumn("Faltan x Viaje", format="%d", width="small"),
-                "Faltan x Parada": st.column_config.NumberColumn("Faltan x Parada", format="%d", width="small"),
+                "Faltan x Tienda": st.column_config.NumberColumn("Faltan x Tienda", format="%d", width="small"),
                 "% Cob. Tiendas": st.column_config.ProgressColumn(
                     "% Cob. Tiendas",
                     format="%.1f%%",
@@ -2755,22 +2858,22 @@ with tab1:
 
     with sub_t1:
         st.caption("Viajes despachados en AMREPA (WMS) que no ingresaron o no matchearon en UNIGIS.")
-        st.dataframe(df_gap_export, use_container_width=True, hide_index=True)
+        _render_searchable_dataframe(df_gap_export, key="t1_gap", placeholder="🔍 Buscar viaje, CD, transportista o tienda...")
 
     with sub_t_solo_tms:
         st.caption("Viajes con referencia válida presentes en UNIGIS (TMS) que no figuran en el corte de AMREPA (WMS).")
-        st.dataframe(df_solo_tms_export, use_container_width=True, hide_index=True)
+        _render_searchable_dataframe(df_solo_tms_export, key="t1_solo_tms", placeholder="🔍 Buscar viaje, dominio, CD o tienda...")
 
     with sub_t2:
         st.caption("Viajes que sí existen en ambos sistemas, pero difieren en las tiendas asignadas.")
-        st.dataframe(df_store_diff_export, use_container_width=True, hide_index=True)
+        _render_searchable_dataframe(df_store_diff_export, key="t1_store_diff", placeholder="🔍 Buscar viaje, CD, transportista o tienda...")
 
     with sub_t3:
         st.markdown("**A. Ref Externa Viaje duplicadas en múltiples `Id Viaje` (ambos conservados como alerta)**")
-        st.dataframe(dup_display, use_container_width=True, hide_index=True)
+        _render_searchable_dataframe(dup_display, key="t1_dup", placeholder="🔍 Buscar Ref Externa, Id Viaje, dominio o CD...")
 
         st.markdown("**B. Viajes descartados de UNIGIS por `Ref Externa Viaje` vacía o con formato inválido**")
-        st.dataframe(inv_display, use_container_width=True, hide_index=True)
+        _render_searchable_dataframe(inv_display, key="t1_inv", placeholder="🔍 Buscar Id Viaje, dominio, observación o CD...")
 
 # =============================================================================
 # PLACEHOLDERS PARA PROXIMAS SOLAPAS
@@ -2818,7 +2921,7 @@ with tab2:
     with g1:
         st.markdown(
             _kpi_card_html(
-                "Paradas Planificadas",
+                "Tiendas Planificadas",
                 _fmt_int(tot_paradas),
                 f"En {_fmt_int(viajes_gps_tot)} viajes TMS",
                 "#475569",
@@ -2842,7 +2945,7 @@ with tab2:
             _kpi_card_html(
                 "Falla GPS / Unidad (Paradas)",
                 _fmt_int(paradas_ciego),
-                f"{_fmt_pct(pct_ciego)} del total de paradas",
+                f"{_fmt_pct(pct_ciego)} del total de tiendas",
                 "#dc2626" if paradas_ciego > 0 else "#16a34a",
                 f"En <b>{_fmt_int(viajes_ciegos_cnt)}</b> viajes con 0% tiendas GPS",
             ),
@@ -2853,7 +2956,7 @@ with tab2:
             _kpi_card_html(
                 "Falla Geozona (Paradas)",
                 _fmt_int(paradas_geo),
-                f"{_fmt_pct(pct_geo)} del total de paradas",
+                f"{_fmt_pct(pct_geo)} del total de tiendas",
                 "#d97706" if paradas_geo > 0 else "#16a34a",
                 f"<b>{_fmt_int(paradas_geo_act_ok)}</b> activ. OK | <b>{_fmt_int(paradas_geo_act_tarde)}</b> activ. tarde",
             ),
@@ -2864,7 +2967,7 @@ with tab2:
             _kpi_card_html(
                 "Activación Tarde (Paradas)",
                 _fmt_int(paradas_act_tarde_cnt),
-                f"{_fmt_pct(pct_paradas_act_tarde)} del total de paradas",
+                f"{_fmt_pct(pct_paradas_act_tarde)} del total de tiendas",
                 "#475569",
                 f"En <b>{_fmt_int(viajes_act_tarde_cnt)}</b> viajes (>5 km CD): <b>{_fmt_int(viajes_act_tarde_ok_cnt)}</b> OK | <b>{_fmt_int(viajes_act_tarde_fail_cnt)}</b> c/ pérdida",
             ),
@@ -2900,7 +3003,7 @@ with tab2:
                 "Viajes Ciegos": v_ciegos,
                 "Activ. Tarde": v_act,
                 "Error Cierre": v_err,
-                "Paradas Plan.": p_tot,
+                "Tiendas Plan.": p_tot,
                 "Visitadas OK": p_ok,
                 "Falla GPS": p_ciego,
                 "Falla Geozona": p_geo,
@@ -2919,7 +3022,7 @@ with tab2:
                     "Viajes Ciegos": df_gps_op["Viajes Ciegos"].sum(),
                     "Activ. Tarde": df_gps_op["Activ. Tarde"].sum(),
                     "Error Cierre": df_gps_op["Error Cierre"].sum(),
-                    "Paradas Plan.": df_gps_op["Paradas Plan."].sum(),
+                    "Tiendas Plan.": df_gps_op["Tiendas Plan."].sum(),
                     "Visitadas OK": df_gps_op["Visitadas OK"].sum(),
                     "Falla GPS": df_gps_op["Falla GPS"].sum(),
                     "Falla Geozona": df_gps_op["Falla Geozona"].sum(),
@@ -2940,7 +3043,7 @@ with tab2:
                 "Viajes Ciegos": st.column_config.NumberColumn("Viajes Ciegos", format="%d", width="small"),
                 "Activ. Tarde": st.column_config.NumberColumn("Activ. Tarde", format="%d", width="small"),
                 "Error Cierre": st.column_config.NumberColumn("Error Cierre", format="%d", width="small"),
-                "Paradas Plan.": st.column_config.NumberColumn("Paradas Plan.", format="%d", width="small"),
+                "Tiendas Plan.": st.column_config.NumberColumn("Tiendas Plan.", format="%d", width="small"),
                 "Visitadas OK": st.column_config.NumberColumn("Visitadas OK", format="%d", width="small"),
                 "Falla GPS": st.column_config.NumberColumn("Falla GPS", format="%d", width="small"),
                 "Falla Geozona": st.column_config.NumberColumn("Falla Geozona", format="%d", width="small"),
@@ -3029,7 +3132,7 @@ with tab2:
             with gd2:
                 st.write("")
                 exc_guardias_gps = st.checkbox(
-                    "Ocultar domingos/feriados (<50 paradas)",
+                    "Ocultar domingos/feriados (<50 tiendas)",
                     value=False,
                     key="exc_guardias_gps",
                 )
@@ -3055,7 +3158,7 @@ with tab2:
             df_gps_time["Periodo"] = df_gps_time["Periodo_Sort"].dt.strftime("%Y-%m")
 
         if df_gps_time.empty:
-            st.info("No hay paradas registradas en el rango y filtros seleccionados.")
+            st.info("No hay tiendas registradas en el rango y filtros seleccionados.")
         elif modo_gps == "Consolidado (Barras por Causa + Línea %)":
             agg_gt = (
                 df_gps_time.groupby(["Periodo_Sort", "Periodo"], as_index=False)
@@ -3185,7 +3288,7 @@ with tab2:
                     tickangle=-35 if n_pts_g > 14 else 0,
                 ),
             )
-            fig_g.update_yaxes(title_text="Cantidad de Paradas", secondary_y=False)
+            fig_g.update_yaxes(title_text="Cantidad de Tiendas", secondary_y=False)
             fig_g.update_yaxes(
                 title_text="% Efectividad GPS",
                 range=[0, 114],
@@ -3255,7 +3358,7 @@ with tab2:
                     hovertemplate=(
                         "<b>%{y} — %{x}</b><br>"
                         "Efectividad GPS: %{z:.1f}%<br>"
-                        "Paradas Plan.: %{customdata[0]:,.0f}<br>"
+                        "Tiendas Plan.: %{customdata[0]:,.0f}<br>"
                         "Sin Dato GPS: %{customdata[1]:,.0f}<extra></extra>"
                     ),
                     colorbar=dict(title="% GPS"),
@@ -3322,7 +3425,7 @@ with tab2:
             columns={
                 "Operacion": "CD",
                 "Tienda_Cod": "Tienda",
-                "Paradas_Plan": "Paradas Plan.",
+                "Paradas_Plan": "Tiendas Plan.",
                 "Visitadas_OK": "Visitadas OK",
                 "Falla_Geozona_Pura": "Falla Geozona (Activ. OK)",
                 "Falla_Con_Act_Tarde": "Falla c/ Activ. Tarde",
@@ -3374,8 +3477,8 @@ with tab2:
                 "Tipo_Vehiculo": "Tipo Vehículo",
                 "Viajes_TMS": "Viajes TMS",
                 "Viajes_Ciegos": "Viajes Ciegos",
-                "Paradas_Plan": "Paradas Plan.",
-                "Paradas_OK": "Paradas OK",
+                "Paradas_Plan": "Tiendas Plan.",
+                "Paradas_OK": "Tiendas OK",
             }
         )
 
@@ -3401,16 +3504,16 @@ with tab2:
                 columns={
                     "Tienda_Cod": "Tienda",
                     "CDs": "CD(s)",
-                    "Paradas_Afectadas": "Paradas Afectadas",
+                    "Paradas_Afectadas": "Tiendas Afectadas",
                     "Viajes_Unicos": "Viajes Únicos",
                 }
             )
         else:
             sin_coord_tbl = pd.DataFrame(
-                columns=["Tienda", "CD(s)", "Paradas Afectadas", "Viajes Únicos", "Primera Fecha", "Última Fecha"]
+                columns=["Tienda", "CD(s)", "Tiendas Afectadas", "Viajes Únicos", "Primera Fecha", "Última Fecha"]
             )
 
-        # 3D. Detalle de paradas sin GPS para consulta puntual y exportacion
+        # 3D. Detalle de tiendas sin GPS para consulta puntual y exportacion
         raw_fails_df = gps_filt[gps_filt["Diagnostico_GPS"] != "Visitada (OK)"].copy()
         raw_fails_df["Causa_Parada"] = np.select(
             [
@@ -3457,7 +3560,7 @@ with tab2:
             }
         )
 
-        # 3E. Auditoria de Paradas en CD Origen (1a fila CD - Carga)
+        # 3E. Auditoria de Salidas en CD Origen (1a fila CD - Carga)
         # Si el camion tuvo GPS en tiendas (Tiendas_OK_Viaje > 0) pero no marco estadia en CD,
         # significa que ya habia cruzado el limite de la zona del CD al llegar la activacion.
         cd_audit_df = dq_trips_filt.copy()
@@ -3543,14 +3646,14 @@ with tab2:
             [
                 f"🗺️ Tiendas a Revisar Geozona ({cant_geo_rec_pairs} recurrentes)",
                 f"📡 Unidades Sin Señal GPS ({cant_dom_ciegos})",
-                f"🏭 Paradas en CD Origen ({len(cd_sin_dato_df):,} sin dato)",
+                f"🏭 Salidas en CD Origen ({len(cd_sin_dato_df):,} sin dato)",
                 f"📌 Sin Coordenadas ({len(sin_coord_tbl)}) e Interfaz TMS",
             ]
         )
 
         with gtab1:
             st.caption(
-                "Apertura completa de cada tienda: Paradas Plan. = Visitadas OK + Falla Geozona (polígono) + "
+                "Apertura completa de cada tienda: Tiendas Plan. = Visitadas OK + Falla Geozona (polígono) + "
                 "Por Activ. Tarde (>5 km CD) + Falla Viaje Ciego (unidad sin GPS en todo el viaje)."
             )
             gc1, gc2 = st.columns(2)
@@ -3565,7 +3668,7 @@ with tab2:
                 )
             with gc2:
                 min_paradas_geo = st.number_input(
-                    "Mínimo de paradas planificadas en la tienda:",
+                    "Mínimo de tiendas planificadas en la tienda:",
                     min_value=1,
                     max_value=100,
                     value=5,
@@ -3575,11 +3678,11 @@ with tab2:
 
             st_geo_sub = st_rank_all[
                 (st_rank_all["Falla Geozona (Activ. OK)"] >= min_fallas_geo)
-                & (st_rank_all["Paradas Plan."] >= min_paradas_geo)
+                & (st_rank_all["Tiendas Plan."] >= min_paradas_geo)
             ].copy()
             st_geo_sub["% Falla Geozona"] = np.where(
-                st_geo_sub["Paradas Plan."] > 0,
-                (st_geo_sub["Falla Geozona (Activ. OK)"] / st_geo_sub["Paradas Plan."] * 100).round(1),
+                st_geo_sub["Tiendas Plan."] > 0,
+                (st_geo_sub["Falla Geozona (Activ. OK)"] / st_geo_sub["Tiendas Plan."] * 100).round(1),
                 0.0,
             )
             st_geo_view = (
@@ -3587,7 +3690,7 @@ with tab2:
                     [
                         "CD",
                         "Tienda",
-                        "Paradas Plan.",
+                        "Tiendas Plan.",
                         "Visitadas OK",
                         "Falla Geozona (Activ. OK)",
                         "Falla c/ Activ. Tarde",
@@ -3605,14 +3708,14 @@ with tab2:
                 )
             )
 
-            st.dataframe(
+            _render_searchable_dataframe(
                 st_geo_view,
-                use_container_width=True,
-                hide_index=True,
+                key="t2_geo",
+                placeholder="🔍 Buscar CD o código de tienda...",
                 column_config={
                     "CD": st.column_config.TextColumn("CD", width="small"),
                     "Tienda": st.column_config.TextColumn("Tienda", width="small"),
-                    "Paradas Plan.": st.column_config.NumberColumn("Paradas Plan.", format="%d", width="small"),
+                    "Tiendas Plan.": st.column_config.NumberColumn("Tiendas Plan.", format="%d", width="small"),
                     "Visitadas OK": st.column_config.NumberColumn("Visitadas OK", format="%d", width="small"),
                     "Falla Geozona": st.column_config.NumberColumn("Falla Geozona", format="%d", width="small"),
                     "Por Activ. Tarde": st.column_config.NumberColumn("Por Activ. Tarde", format="%d", width="small"),
@@ -3628,7 +3731,7 @@ with tab2:
                 },
             )
 
-            with st.expander("🔍 Ver detalle puntual de paradas sin visita (filtrable por Fecha exacta, ej. Sáb 21/11)", expanded=False):
+            with st.expander("🔍 Ver detalle puntual de tiendas sin visita (filtrable por Fecha exacta, ej. Sáb 21/11)", expanded=False):
                 fechas_disp_gps = sorted(
                     raw_fails_df["Fecha_Reparto"].dropna().dt.floor("D").unique(),
                     reverse=True,
@@ -3665,7 +3768,7 @@ with tab2:
                 elif causa_puntual_sel != "Todas":
                     det_view = det_view[det_view["Causa Raíz"] == causa_puntual_sel]
 
-                st.caption(f"Mostrando **{len(det_view):,}** paradas que coinciden con el filtro seleccionado.")
+                st.caption(f"Mostrando **{len(det_view):,}** tiendas que coinciden con el filtro seleccionado.")
                 st.dataframe(det_view, use_container_width=True, hide_index=True)
 
         with gtab2:
@@ -3684,10 +3787,10 @@ with tab2:
                 (dom_rank_all["Viajes TMS"] >= min_viajes_gps) & (dom_rank_all["Viajes Ciegos"] > 0)
             ]
 
-            st.dataframe(
+            _render_searchable_dataframe(
                 fleet_view,
-                use_container_width=True,
-                hide_index=True,
+                key="t2_fleet",
+                placeholder="🔍 Buscar patente/dominio, interno, satelital o transportista...",
                 column_config={
                     "% Viajes Ciegos": st.column_config.ProgressColumn(
                         "% Viajes Ciegos",
@@ -3879,8 +3982,8 @@ with tab3:
     def _render_tab3_fragment():
         st.subheader("Estadías y Productividad de Descarga en Tienda")
         st.caption(
-            "Muestra independiente sobre todas las paradas en tienda con visita GPS efectiva "
-            "(no descarta paradas si faltó estadía en el CD o en otra parada del viaje). "
+            "Muestra independiente sobre todas las visitas a tienda con visita GPS efectiva "
+            "(no descarta paradas si faltó estadía en el CD o en otra tienda del viaje). "
             "Filtrable por Período en el menú lateral y con apertura temporal o por Tienda puntual."
         )
 
@@ -3894,7 +3997,7 @@ with tab3:
                         max_value=60,
                         value=15,
                         step=5,
-                        help="Un viaje exclusivo (mediana 670 bultos) no puede durar <15 min (default: 15 min).",
+                        help="Un viaje exclusivo no puede durar <15 min en tienda (default: 15 min).",
                         key="s3_min_dir",
                     )
                     min_est_comp = st.number_input(
@@ -3916,15 +4019,7 @@ with tab3:
                         help="Piso mínimo para repartos capilares de 3+ tiendas (default: 5 min).",
                         key="s3_min_rutas",
                     )
-                    min_min100b_phys = st.number_input(
-                        "Ritmo físico mín. (min/100 bultos):",
-                        min_value=0.0,
-                        max_value=10.0,
-                        value=3.0,
-                        step=0.5,
-                        help="En cargas >=50 bultos, <3,0 min/100b (>2.000 bultos/h) indica descarga fuera del polígono o paso de largo.",
-                        key="s3_min_phys",
-                    )
+                    min_min100b_phys = 0.0
                 with sc3:
                     max_est_cerc = st.number_input(
                         "Techo máx. Directo Cercana (min):",
@@ -3949,7 +4044,7 @@ with tab3:
                     excl_solape_s3 = st.checkbox(
                         "Excluir solapamiento horario",
                         value=True,
-                        help="Descarta paradas cuya hora de entrada ocurre antes de salir de la parada anterior.",
+                        help="Descarta tiendas cuya hora de entrada ocurre antes de salir de la tienda anterior.",
                         key="s3_excl_solape",
                     )
                     bigotes_tukey_s3 = st.checkbox(
@@ -3993,15 +4088,6 @@ with tab3:
         p75_est_s3 = float(np.percentile(est_series, 75)) if len(est_series) > 0 else 0.0
         p90_est_s3 = float(np.percentile(est_series, 90)) if len(est_series) > 0 else 0.0
 
-        # Productividad por Bultos (paradas con >= 20 bultos para evitar distorsiones de 1-2 bultos)
-        prod_s3 = st_clean_s3[st_clean_s3["Total Bultos_num"].fillna(0) >= 20]
-        if not prod_s3.empty:
-            med_min_100b = float((prod_s3["Tiempo de Estadia"] / (prod_s3["Total Bultos_num"] / 100.0)).median())
-        else:
-            med_min_100b = 0.0
-        med_bultos_s3 = float(st_clean_s3["Total Bultos_num"].median()) if ok_vis_s3 > 0 else 0.0
-        bultos_hora_s3 = (6000.0 / med_min_100b) if med_min_100b > 0 else 0.0
-
         # Sensor de puerta trasera (timestamps ajustados de UTC a hora local Argentina UTC-3)
         if ok_vis_s3 > 0 and "dt_apertura_puerta" in st_clean_s3.columns and "dt_cierre_puerta" in st_clean_s3.columns:
             _esp_raw = (st_clean_s3["dt_apertura_puerta"] - st_clean_s3["dt_ini_real"]).dt.total_seconds() / 60.0
@@ -4025,67 +4111,64 @@ with tab3:
             st_door_ok = pd.DataFrame()
             puerta_activa_cnt = 0
 
-        k3_1, k3_2, k3_3, k3_4 = st.columns([1.25, 1.20, 1.20, 1.15])
+        pct_cob_puerta = (puerta_activa_cnt / ok_vis_s3 * 100) if ok_vis_s3 > 0 else 0.0
+        med_f1_esp = float(st_door_ok["Fase1_Espera_min"].median()) if puerta_activa_cnt > 0 else 0.0
+        p25_f1 = float(np.percentile(st_door_ok["Fase1_Espera_min"], 25)) if puerta_activa_cnt > 0 else 0.0
+        p75_f1 = float(np.percentile(st_door_ok["Fase1_Espera_min"], 75)) if puerta_activa_cnt > 0 else 0.0
+
+        med_f2_desc = float(st_door_ok["Fase2_Descarga_min"].median()) if puerta_activa_cnt > 0 else 0.0
+        p25_f2 = float(np.percentile(st_door_ok["Fase2_Descarga_min"], 25)) if puerta_activa_cnt > 0 else 0.0
+        p75_f2 = float(np.percentile(st_door_ok["Fase2_Descarga_min"], 75)) if puerta_activa_cnt > 0 else 0.0
+
+        med_f3_egr = float(st_door_ok["Fase3_Egreso_min"].median()) if puerta_activa_cnt > 0 else 0.0
+        p25_f3 = float(np.percentile(st_door_ok["Fase3_Egreso_min"], 25)) if puerta_activa_cnt > 0 else 0.0
+        p75_f3 = float(np.percentile(st_door_ok["Fase3_Egreso_min"], 75)) if puerta_activa_cnt > 0 else 0.0
+
+        k3_1, k3_2, k3_3, k3_4 = st.columns([1.25, 1.05, 1.05, 1.05])
         with k3_1:
             st.markdown(
                 _kpi_card_html(
-                    "Base Limpia Estadías",
-                    _fmt_int(ok_vis_s3),
-                    f"{_fmt_pct(pct_ret_s3)} de {_fmt_int(tot_vis_s3)} visitas OK ({_fmt_int(excl_vis_s3)} excl.)",
-                    "#16a34a" if pct_ret_s3 >= 90 else "#d97706",
-                    f"Piso: <b>{clean_stats_s3['corta']}</b> | Físico bultos: <b>{clean_stats_s3['phys']}</b> | Techo: <b>{clean_stats_s3['larga']}</b> | Solape: <b>{clean_stats_s3['solape']}</b>",
+                    "Estadía Total en Tienda",
+                    f"{med_est_s3:.0f} min",
+                    f"Base limpia: {_fmt_int(ok_vis_s3)} tiendas ({_fmt_pct(pct_ret_s3)} de {_fmt_int(tot_vis_s3)})",
+                    "#1d4ed8",
+                    f"P25: <b>{p25_est_s3:.0f}m</b> | P75: <b>{p75_est_s3:.0f}m</b> | P90: <b>{p90_est_s3:.0f}m</b>",
                 ),
                 unsafe_allow_html=True,
             )
         with k3_2:
             st.markdown(
                 _kpi_card_html(
-                    "Mediana Estadía en Tienda",
-                    f"{med_est_s3:.0f} min",
-                    f"P25: {p25_est_s3:.0f} min  |  P75: {p75_est_s3:.0f} min",
-                    "#1d4ed8",
-                    f"Percentil 90 (crítico): <b>{p90_est_s3:.0f} min</b>",
+                    "1. Espera / Recepción",
+                    f"{med_f1_esp:.1f} min" if puerta_activa_cnt > 0 else "S/D",
+                    f"P25: {p25_f1:.0f} min  |  P75: {p75_f1:.0f} min" if puerta_activa_cnt > 0 else "Sin registros de puerta",
+                    "#d97706",
+                    f"Llegada tienda -> Apertura puerta ({_fmt_pct(pct_cob_puerta)} cob.)",
                 ),
                 unsafe_allow_html=True,
             )
         with k3_3:
             st.markdown(
                 _kpi_card_html(
-                    "Productividad de Descarga",
-                    f"{med_min_100b:.1f} min",
-                    "Cada 100 bultos entregados",
-                    "#0f172a",
-                    f"Ritmo: <b>{bultos_hora_s3:.0f} bultos/h</b> | Mediana: <b>{med_bultos_s3:.0f} bultos</b>",
+                    "2. Descarga Efectiva",
+                    f"{med_f2_desc:.1f} min" if puerta_activa_cnt > 0 else "S/D",
+                    f"P25: {p25_f2:.0f} min  |  P75: {p75_f2:.0f} min" if puerta_activa_cnt > 0 else "Sin registros de puerta",
+                    "#16a34a",
+                    f"Apertura -> Cierre puerta ({_fmt_int(puerta_activa_cnt)} tiendas)",
                 ),
                 unsafe_allow_html=True,
             )
         with k3_4:
-            if puerta_activa_cnt > 0:
-                med_f1_esp = float(st_door_ok["Fase1_Espera_min"].median())
-                med_f2_desc = float(st_door_ok["Fase2_Descarga_min"].median())
-                med_f3_egr = float(st_door_ok["Fase3_Egreso_min"].median())
-                pct_cob_puerta = (puerta_activa_cnt / ok_vis_s3 * 100) if ok_vis_s3 > 0 else 0.0
-                st.markdown(
-                    _kpi_card_html(
-                        "Descarga Efectiva (Puerta)",
-                        f"{med_f2_desc:.0f} min",
-                        f"Espera: {med_f1_esp:.0f}m  |  Egreso: {med_f3_egr:.0f}m",
-                        "#16a34a",
-                        f"Sensor válido en <b>{_fmt_int(puerta_activa_cnt)}</b> par. ({_fmt_pct(pct_cob_puerta)})",
-                    ),
-                    unsafe_allow_html=True,
-                )
-            else:
-                st.markdown(
-                    _kpi_card_html(
-                        "Fases Puerta Trasera",
-                        "Sensor en 0",
-                        "Sin registros válidos de puerta en el filtro",
-                        "#64748b",
-                        "Pre-conectado: Espera + Descarga + Egreso",
-                    ),
-                    unsafe_allow_html=True,
-                )
+            st.markdown(
+                _kpi_card_html(
+                    "3. Cierre y Egreso",
+                    f"{med_f3_egr:.1f} min" if puerta_activa_cnt > 0 else "S/D",
+                    f"P25: {p25_f3:.0f} min  |  P75: {p75_f3:.0f} min" if puerta_activa_cnt > 0 else "Sin registros de puerta",
+                    "#0f172a",
+                    "Cierre puerta -> Salida geocerca tienda",
+                ),
+                unsafe_allow_html=True,
+            )
 
         st.divider()
 
@@ -4105,7 +4188,7 @@ with tab3:
                 "Tipo de Vehículo (Nómina)": "Tipo_Vehiculo",
                 "Operación (CD)": "Operacion",
                 "Categoría (Cercana vs. Lejana)": "Categoria",
-                "Orden de Parada en Ruta": "Orden_Parada_Grupo",
+                "Orden de Entrega en Ruta": "Orden_Parada_Grupo",
             }
             sub_map_s3 = {
                 "Sin sub-corte": None,
@@ -4138,7 +4221,7 @@ with tab3:
 
             df_seg_summary = pd.DataFrame()
             if st_clean_s3.empty:
-                st.info("No hay paradas limpias en el rango y filtros seleccionados.")
+                st.info("No hay tiendas limpias en el rango y filtros seleccionados.")
                 return df_seg_summary
 
             df_plot_s3 = st_clean_s3.copy()
@@ -4246,7 +4329,7 @@ with tab3:
                             d["Orden Visita Tienda"] == 3,
                             d["Orden Visita Tienda"] >= 4,
                         ],
-                        ["1ª Parada", "2ª Parada", "3ª Parada", "4ª+ Parada"],
+                        ["1ª Tienda", "2ª Tienda", "3ª Tienda", "4ª+ Tienda"],
                         default="Sin orden",
                     )
                 else:
@@ -4263,7 +4346,7 @@ with tab3:
             if active_dim == "Tipo_Viaje":
                 fixed_ord_s3 = ("Directo (1 tienda)", "Compartido (2 tiendas)", "Rutas (3+ tiendas)")
             elif active_dim == "Orden_Parada_Grupo":
-                fixed_ord_s3 = ("1ª Parada", "2ª Parada", "3ª Parada", "4ª+ Parada")
+                fixed_ord_s3 = ("1ª Tienda", "2ª Tienda", "3ª Tienda", "4ª+ Tienda")
 
             nice_dim_name = {
                 "Evol_Mes": "Mes",
@@ -4273,7 +4356,7 @@ with tab3:
                 "Tipo_Vehiculo": "Tipo de Vehículo",
                 "Operacion": "Operación",
                 "Categoria": "Categoría",
-                "Orden_Parada_Grupo": "Orden Parada",
+                "Orden_Parada_Grupo": "Orden Entrega",
             }.get(active_dim, active_dim)
 
             fig_box, df_seg_summary = _build_grouped_boxplot_cached(
@@ -4305,7 +4388,7 @@ with tab3:
             with st.expander("🚪 Fases de Estadía en Tienda (Sensor Puerta Trasera: Espera + Descarga + Egreso)", expanded=(puerta_activa_cnt > 0)):
                 if puerta_activa_cnt > 0:
                     st.caption(
-                        "Desglose operativo sobre las paradas limpias con sensor de puerta válido (timestamps de puerta convertidos automáticamente de **UTC a hora Argentina UTC-3** "
+                        "Desglose operativo sobre las tiendas limpias con sensor de puerta válido (timestamps de puerta convertidos automáticamente de **UTC a hora Argentina UTC-3** "
                         "y filtrando aperturas de prueba `< 2 min`)."
                     )
                     dp_dim_map = {
@@ -4344,7 +4427,7 @@ with tab3:
                         door_rows.append(
                             {
                                 dp_dim_lbl: k_d,
-                                "Paradas Limpias": n_tot_d,
+                                "Tiendas Limpias": n_tot_d,
                                 "Con Sensor Puerta": n_ok_d,
                                 "% Cob. Puerta": round((n_ok_d / n_tot_d * 100) if n_tot_d > 0 else 0.0, 1),
                                 "Med. Espera / Recepción (min)": round(m_f1, 1),
@@ -4475,7 +4558,6 @@ with tab3:
                 options=[
                     "Demora Extra vs. Mediana del Segmento (min)",
                     "Estadía Mediana Absoluta (min)",
-                    "Productividad (Min / 100 Bultos)",
                 ],
                 index=0,
                 horizontal=True,
@@ -4496,10 +4578,6 @@ with tab3:
                     df_rk_tiendas = df_rk_tiendas.sort_values("Mediana Est. (min)", ascending=False).reset_index(drop=True)
                     metric_col = "Mediana Est. (min)"
                     metric_lbl = "Mediana Estadía (min)"
-                elif orden_top_rk == "Productividad (Min / 100 Bultos)":
-                    df_rk_tiendas = df_rk_tiendas.sort_values("Min / 100 Bultos", ascending=False, na_position="last").reset_index(drop=True)
-                    metric_col = "Min / 100 Bultos"
-                    metric_lbl = "Min / 100 Bultos"
                 else:
                     metric_col = "Demora Extra (min)"
                     metric_lbl = "Demora Extra vs. Segmento (min)"
@@ -4543,10 +4621,10 @@ with tab3:
                                     top_hi["Mediana Est. (min)"],
                                     top_hi["Mediana del Segmento (min)"],
                                     top_hi["Tipo Viaje Ppal."] + " — " + top_hi["Categoría"],
-                                    top_hi["Base Segmento (Tiendas / Paradas)"],
+                                    top_hi["Base Segmento (Tiendas / Registros)"],
                                     top_hi["Visitas Limpias"],
                                     top_hi["Visitas Totales"],
-                                    top_hi["Mediana Bultos"],
+                                    
                                 )
                             )[0],
                             hovertemplate=(
@@ -4554,7 +4632,7 @@ with tab3:
                                 "Segmento: <b>%{customdata[2]}</b><br>"
                                 "Mediana Tienda: <b>%{customdata[0]:.0f} min</b> | Mediana Segmento: <b>%{customdata[1]:.0f} min</b><br>"
                                 "Base Segmento: %{customdata[3]}<br>"
-                                "Visitas: <b>%{customdata[4]:.0f} limpias</b> de %{customdata[5]:.0f} totales | Mediana: %{customdata[6]:,.0f} bultos"
+                                "Visitas: <b>%{customdata[4]:.0f} limpias</b> de %{customdata[5]:.0f} totales"
                                 "<extra></extra>"
                             ),
                         )
@@ -4598,10 +4676,10 @@ with tab3:
                                     top_lo["Mediana Est. (min)"],
                                     top_lo["Mediana del Segmento (min)"],
                                     top_lo["Tipo Viaje Ppal."] + " — " + top_lo["Categoría"],
-                                    top_lo["Base Segmento (Tiendas / Paradas)"],
+                                    top_lo["Base Segmento (Tiendas / Registros)"],
                                     top_lo["Visitas Limpias"],
                                     top_lo["Visitas Totales"],
-                                    top_lo["Mediana Bultos"],
+                                    
                                 )
                             )[0],
                             hovertemplate=(
@@ -4609,7 +4687,7 @@ with tab3:
                                 "Segmento: <b>%{customdata[2]}</b><br>"
                                 "Mediana Tienda: <b>%{customdata[0]:.0f} min</b> | Mediana Segmento: <b>%{customdata[1]:.0f} min</b><br>"
                                 "Base Segmento: %{customdata[3]}<br>"
-                                "Visitas: <b>%{customdata[4]:.0f} limpias</b> de %{customdata[5]:.0f} totales | Mediana: %{customdata[6]:,.0f} bultos"
+                                "Visitas: <b>%{customdata[4]:.0f} limpias</b> de %{customdata[5]:.0f} totales"
                                 "<extra></extra>"
                             ),
                         )
@@ -4650,10 +4728,10 @@ with tab3:
                     key="dl_xl_t3",
                 )
 
-        st.dataframe(
+        _render_searchable_dataframe(
             df_rk_tiendas,
-            use_container_width=True,
-            hide_index=True,
+            key="t3_rk_tiendas",
+            placeholder="🔍 Buscar código de tienda, CD, tipo de viaje o categoría...",
             column_config={
                 "% Represent.": st.column_config.NumberColumn(
                     "% Represent.",
@@ -4664,10 +4742,6 @@ with tab3:
                     "Demora Extra (min)",
                     help="Diferencia en minutos contra la Mediana del Segmento",
                     format="%+.1f min",
-                ),
-                "Min / 100 Bultos": st.column_config.NumberColumn(
-                    "Min / 100 Bultos",
-                    format="%.1f",
                 ),
             },
         )
@@ -4741,13 +4815,13 @@ with tab4:
                     excl_solape_v = st.checkbox(
                         "Excluir solapamiento horario",
                         value=True,
-                        help="Descarta tramos cuya llegada ocurre antes de salir de la parada anterior.",
+                        help="Descarta tramos cuya llegada ocurre antes de salir de la tienda anterior.",
                         key="s4_excl_solape",
                     )
                     solo_consecutivos_v = st.checkbox(
                         "Solo tramos consecutivos (sin saltos)",
                         value=True,
-                        help="Excluye el tramo si la parada anterior quedó 'No visitada' para no mezclar desvíos.",
+                        help="Excluye el tramo si la tienda anterior quedó 'No visitada' para no mezclar desvíos.",
                         key="s4_solo_consec",
                     )
                 with vc4:
@@ -4759,7 +4833,7 @@ with tab4:
                     )
                 st.form_submit_button("✅ Aplicar parámetros de depuración")
 
-        tr_st, tr_clean_all, tr_ret_clean_all = _clean_tramos_s4_cached(
+        tr_st, tr_clean_all, tr_ret_real_all, tr_ret_u_all = _clean_tramos_s4_cached(
             dq_stores_filt,
             dq_trips_filt,
             float(min_vel_v),
@@ -4775,11 +4849,13 @@ with tab4:
         # Aplicar filtro de Categoria elegido (Todas / Cercana / Lejana)
         if cat_v_sel != "Todas":
             tr_clean = tr_clean_all[tr_clean_all["Categoria"] == cat_v_sel].copy()
-            tr_ret_clean = tr_ret_clean_all[tr_ret_clean_all["Categoria"] == cat_v_sel].copy()
+            tr_ret_real = tr_ret_real_all[tr_ret_real_all["Categoria"] == cat_v_sel].copy()
+            tr_ret_u = tr_ret_u_all[tr_ret_u_all["Categoria"] == cat_v_sel].copy()
             tot_tr_raw = int((tr_st["Categoria"] == cat_v_sel).sum())
         else:
             tr_clean = tr_clean_all.copy()
-            tr_ret_clean = tr_ret_clean_all.copy()
+            tr_ret_real = tr_ret_real_all.copy()
+            tr_ret_u = tr_ret_u_all.copy()
             tot_tr_raw = len(tr_st)
 
         # KPIs de Velocidades
@@ -4787,12 +4863,14 @@ with tab4:
         pct_ret_v = (ok_tr_v / tot_tr_raw * 100) if tot_tr_raw > 0 else 0.0
 
         sal_cd_s = tr_clean[tr_clean["Tramo_Tipo"] == "Salida Depósito (CD -> 1ª Tienda)"]["Vel_Calculada"]
-        ent_par_s = tr_clean[tr_clean["Tramo_Tipo"] == "Entre Paradas (Tienda -> Tienda)"]["Vel_Calculada"]
-        lleg_cd_s = tr_ret_clean["Vel_Retorno"]
+        ent_par_s = tr_clean[tr_clean["Tramo_Tipo"] == "Entre Tiendas (Tienda -> Tienda)"]["Vel_Calculada"]
+        lleg_real_s = tr_ret_real["Vel_Retorno_Real"]
+        lleg_u_s = tr_ret_u["Vel_Retorno_UNIGIS"]
 
         med_sal_cd = float(sal_cd_s.median()) if len(sal_cd_s) > 0 else 0.0
         med_ent_par = float(ent_par_s.median()) if len(ent_par_s) > 0 else 0.0
-        med_lleg_cd = float(lleg_cd_s.median()) if len(lleg_cd_s) > 0 else 0.0
+        med_lleg_real = float(lleg_real_s.median()) if len(lleg_real_s) > 0 else 0.0
+        med_lleg_u = float(lleg_u_s.median()) if len(lleg_u_s) > 0 else 0.0
         p95_vel_flota = float(np.percentile(tr_clean["Vel_Calculada"], 95)) if ok_tr_v > 0 else 0.0
         p98_vel_flota = float(np.percentile(tr_clean["Vel_Calculada"], 98)) if ok_tr_v > 0 else 0.0
 
@@ -4800,7 +4878,7 @@ with tab4:
         with kv1:
             st.markdown(
                 _kpi_card_html(
-                    "Velocidad Entre Paradas",
+                    "Velocidad Entre Tiendas",
                     f"{med_ent_par:.1f} km/h",
                     f"Mediana en {_fmt_int(len(ent_par_s))} tramos Tienda->Tienda",
                     "#16a34a",
@@ -4822,11 +4900,11 @@ with tab4:
         with kv3:
             st.markdown(
                 _kpi_card_html(
-                    "Velocidad Depósito Llegada",
-                    f"{med_lleg_cd:.1f} km/h",
-                    f"Mediana en {_fmt_int(len(lleg_cd_s))} retornos limpios",
+                    "Velocidad Depósito Llegada (Real)",
+                    f"{med_lleg_real:.1f} km/h",
+                    f"Real 2+ vueltas: {_fmt_int(len(lleg_real_s))} retornos (Últ. Tienda -> CD)",
                     "#0f172a",
-                    "Calculado: KMS Retorno / Tiempo Retorno",
+                    f"Estimado UNIGIS (1ª vuelta): <b>{med_lleg_u:.1f} km/h</b> ({_fmt_int(len(lleg_u_s))} cierres)",
                 ),
                 unsafe_allow_html=True,
             )
@@ -4853,25 +4931,27 @@ with tab4:
         cat_comp_rows = []
         for c_name in ["Cercana", "Lejana"]:
             sub_c = tr_clean_all[tr_clean_all["Categoria"] == c_name]
-            sub_r = tr_ret_clean_all[tr_ret_clean_all["Categoria"] == c_name]
+            sub_rr = tr_ret_real_all[tr_ret_real_all["Categoria"] == c_name]
+            sub_ru = tr_ret_u_all[tr_ret_u_all["Categoria"] == c_name]
             tot_c_raw = int((tr_st["Categoria"] == c_name).sum())
             tot_r_raw = int((dq_trips_filt["Categoria"] == c_name).sum())
-            if sub_c.empty and sub_r.empty:
+            if sub_c.empty and sub_rr.empty and sub_ru.empty:
                 continue
             s_sal = sub_c[sub_c["Tramo_Tipo"] == "Salida Depósito (CD -> 1ª Tienda)"]["Vel_Calculada"]
-            s_ent = sub_c[sub_c["Tramo_Tipo"] == "Entre Paradas (Tienda -> Tienda)"]["Vel_Calculada"]
-            s_lleg = sub_r["Vel_Retorno"]
+            s_ent = sub_c[sub_c["Tramo_Tipo"] == "Entre Tiendas (Tienda -> Tienda)"]["Vel_Calculada"]
+            s_lleg_r = sub_rr["Vel_Retorno_Real"]
+            s_lleg_u = sub_ru["Vel_Retorno_UNIGIS"]
             pct_tr_c = (len(sub_c) / tot_c_raw * 100) if tot_c_raw > 0 else 0.0
-            pct_ret_c = (len(sub_r) / tot_r_raw * 100) if tot_r_raw > 0 else 0.0
             cat_comp_rows.append(
                 {
                     "Categoría": c_name,
-                    "Vel. Entre Paradas (km/h)": round(float(s_ent.median()), 1) if len(s_ent) > 0 else None,
+                    "Vel. Entre Tiendas (km/h)": round(float(s_ent.median()), 1) if len(s_ent) > 0 else None,
                     "Vel. Depósito Salida (km/h)": round(float(s_sal.median()), 1) if len(s_sal) > 0 else None,
-                    "Vel. Depósito Llegada (km/h)": round(float(s_lleg.median()), 1) if len(s_lleg) > 0 else None,
+                    "Vel. Llegada Real 2+V (km/h)": round(float(s_lleg_r.median()), 1) if len(s_lleg_r) > 0 else None,
+                    "Vel. Llegada Est. UNIGIS (km/h)": round(float(s_lleg_u.median()), 1) if len(s_lleg_u) > 0 else None,
                     "Vel. Máxima P95 (km/h)": round(float(np.percentile(sub_c["Vel_Calculada"], 95)), 0) if len(sub_c) > 0 else None,
                     "Tramos Limpios / Totales": f"{len(sub_c):,} / {tot_c_raw:,} ({pct_tr_c:.0f}%)".replace(",", "."),
-                    "Retornos Limpios / Totales": f"{len(sub_r):,} / {tot_r_raw:,} ({pct_ret_c:.0f}%)".replace(",", "."),
+                    "Retornos Reales / Est. UNIGIS": f"{len(sub_rr):,} reales / {len(sub_ru):,} UNIGIS".replace(",", "."),
                 }
             )
         if cat_comp_rows:
@@ -4933,33 +5013,36 @@ with tab4:
         all_stores_v["Tramo_Tipo"] = np.where(
             all_stores_v["Orden Visita Tienda"] == 1,
             "Salida Depósito (CD -> 1ª Tienda)",
-            "Entre Paradas (Tienda -> Tienda)",
+            "Entre Tiendas (Tienda -> Tienda)",
         )
         all_stores_cat = all_stores_v[all_stores_v["Categoria"] == cat_v_sel] if cat_v_sel != "Todas" else all_stores_v
         tr_trips_cat = dq_trips_filt[dq_trips_filt["Categoria"] == cat_v_sel] if cat_v_sel != "Todas" else dq_trips_filt
 
-        df_vp_src = tr_clean[tr_clean["Tramo_Tipo"] == "Entre Paradas (Tienda -> Tienda)"]
-        df_vp_tot = all_stores_cat[all_stores_cat["Tramo_Tipo"] == "Entre Paradas (Tienda -> Tienda)"]
+        df_vp_src = tr_clean[tr_clean["Tramo_Tipo"] == "Entre Tiendas (Tienda -> Tienda)"]
+        df_vp_tot = all_stores_cat[all_stores_cat["Tramo_Tipo"] == "Entre Tiendas (Tienda -> Tienda)"]
 
         df_vs_src = tr_clean[tr_clean["Tramo_Tipo"] == "Salida Depósito (CD -> 1ª Tienda)"]
         df_vs_tot = all_stores_cat[all_stores_cat["Tramo_Tipo"] == "Salida Depósito (CD -> 1ª Tienda)"]
 
+        tr_multi_tot = tr_trips_cat[tr_trips_cat["Tiempo_Retorno_Real_min"].notna()] if "Tiempo_Retorno_Real_min" in tr_trips_cat.columns else tr_trips_cat
         mat_vp = _build_vel_matrix(df_vp_src, df_vp_tot, "Vel_Calculada", "median")
         mat_vs = _build_vel_matrix(df_vs_src, df_vs_tot, "Vel_Calculada", "median")
-        mat_vr = _build_vel_matrix(tr_ret_clean, tr_trips_cat, "Vel_Retorno", "median")
+        mat_vr = _build_vel_matrix(tr_ret_real, tr_multi_tot, "Vel_Retorno_Real", "median")
+        mat_vr_u = _build_vel_matrix(tr_ret_u, tr_trips_cat, "Vel_Retorno_UNIGIS", "median")
         mat_vmax = _build_vel_matrix(tr_clean, all_stores_cat, "Vel_Calculada", "percentile", p_val=95)
 
-        vtab1, vtab2, vtab3, vtab4 = st.tabs(
+        vtab1, vtab2, vtab3, vtab3b, vtab4 = st.tabs(
             [
-                "🛣️ Velocidad Entre Paradas (Tienda -> Tienda)",
+                "🛣️ Velocidad Entre Tiendas (Tienda -> Tienda)",
                 "🏭 Velocidad Depósito Salida (CD -> 1ª Tienda)",
-                "🔄 Velocidad Depósito Llegada (Última -> CD)",
+                "🔄 Llegada Depósito Real (2+ Vueltas)",
+                "📐 Llegada Depósito Estimada (UNIGIS)",
                 "⚡ Velocidad Máxima (Percentil 95)",
             ]
         )
 
         with vtab1:
-            st.caption("Mediana de velocidad real entre paradas consecutivas de entrega (limpios / totales del tramo).")
+            st.caption("Mediana de velocidad real entre tiendas consecutivas de entrega (limpios / totales del tramo).")
             st.dataframe(mat_vp, use_container_width=True, hide_index=True)
 
         with vtab2:
@@ -4968,10 +5051,17 @@ with tab4:
 
         with vtab3:
             st.caption(
-                "Mediana de velocidad real desde la última tienda hasta el cierre en el CD, "
-                "calculada a partir de `KMS Retorno / Tiempo Retorno` de cada viaje válido en UNIGIS."
+                "**Retorno Real medido en unidades con 2+ vueltas en el día:** tiempo real transcurrido entre la **salida de la última tienda del viaje 1** "
+                "y la **entrada al CD del viaje 2** del mismo interno, dividido por la distancia histórica conocida de esa tienda al CD."
             )
             st.dataframe(mat_vr, use_container_width=True, hide_index=True)
+
+        with vtab3b:
+            st.caption(
+                "**Estimación de velocidad de retorno según cierres reportados por UNIGIS** (`KMS Retorno / Tiempo Retorno` en los viajes donde el sistema registró el cierre en depósito; "
+                "sirve como referencia para estimar el retorno en días de 1 sola vuelta)."
+            )
+            st.dataframe(mat_vr_u, use_container_width=True, hide_index=True)
 
         with vtab4:
             st.caption("Percentil 95 de velocidad real observada por tipo de vehículo y operación.")
@@ -5048,7 +5138,7 @@ with tab4:
                     unit_suffix="km/h",
                     y_title="Velocidad Real (km/h)",
                     use_tukey=bool(tukey_v),
-                    fixed_sub_order=("Salida Depósito (CD -> 1ª Tienda)", "Entre Paradas (Tienda -> Tienda)"),
+                    fixed_sub_order=("Salida Depósito (CD -> 1ª Tienda)", "Entre Tiendas (Tienda -> Tienda)"),
                     compute_summary_table=False,
                 )
                 st.plotly_chart(fig_vbox, use_container_width=True)
@@ -5129,7 +5219,7 @@ with tab4:
             st.markdown("### 4. Ranking de Internos: Mayor Estadía vs. Más Ágiles (vs. Mediana del Tipo de Camión)")
             st.caption(
                 "Compara la **Mediana de Estadía** de cada Interno contra la **Mediana de su Tipo de Camión** (`CHASIS`, `BALANCIN`, `SEMI`, `AVISPA`, etc.), "
-                "mostrando también sus **Paradas Totales** vs. **Paradas Limpias** y su **Velocidad Entre Paradas**."
+                "mostrando también sus **Tiendas Totales** vs. **Tiendas Limpias** y su **Velocidad Entre Tiendas**."
             )
 
             cds_int_opts = ["Todos"] + (
@@ -5160,7 +5250,7 @@ with tab4:
                 )
             with ic2:
                 min_vis_int = st.number_input(
-                    "Mín. paradas limpias:",
+                    "Mín. tiendas limpias:",
                     min_value=1,
                     max_value=200,
                     value=10,
@@ -5181,7 +5271,7 @@ with tab4:
                     "Demora Extra vs. Mediana Tipo Camión (min)",
                     "Estadía Mediana Absoluta (min)",
                     "Productividad (Min / 100 Bultos)",
-                    "Velocidad Entre Paradas (km/h)",
+                    "Velocidad Entre Tiendas (km/h)",
                 ],
                 index=0,
                 horizontal=True,
@@ -5206,10 +5296,10 @@ with tab4:
                     df_rk_internos = df_rk_internos.sort_values("Min / 100 Bultos", ascending=False, na_position="last").reset_index(drop=True)
                     m_col_i = "Min / 100 Bultos"
                     m_lbl_i = "Min / 100 Bultos"
-                elif orden_top_int == "Velocidad Entre Paradas (km/h)":
-                    df_rk_internos = df_rk_internos.sort_values("Vel. Entre Paradas (km/h)", ascending=False, na_position="last").reset_index(drop=True)
-                    m_col_i = "Vel. Entre Paradas (km/h)"
-                    m_lbl_i = "Velocidad Entre Paradas (km/h)"
+                elif orden_top_int == "Velocidad Entre Tiendas (km/h)":
+                    df_rk_internos = df_rk_internos.sort_values("Vel. Entre Tiendas (km/h)", ascending=False, na_position="last").reset_index(drop=True)
+                    m_col_i = "Vel. Entre Tiendas (km/h)"
+                    m_lbl_i = "Velocidad Entre Tiendas (km/h)"
                 else:
                     m_col_i = "Demora Extra (min)"
                     m_lbl_i = "Demora Extra vs. Tipo Camión (min)"
@@ -5238,7 +5328,7 @@ with tab4:
                     top_int_hi = src_hi_t4.head(int(top_n_int)).iloc[::-1].copy()
                     c_int_hi = [
                         "#1d4ed8"
-                        if m_col_i == "Vel. Entre Paradas (km/h)"
+                        if m_col_i == "Vel. Entre Tiendas (km/h)"
                         else ("#dc2626" if v >= 20 else ("#f59e0b" if v > 0 else "#16a34a"))
                         for v in top_int_hi["Demora Extra (min)"]
                     ]
@@ -5252,7 +5342,7 @@ with tab4:
                                 f"+{v:.0f}m"
                                 if (m_col_i == "Demora Extra (min)" and v > 0)
                                 else f"{v:.1f}"
-                                if m_col_i in {"Min / 100 Bultos", "Vel. Entre Paradas (km/h)"}
+                                if m_col_i in {"Min / 100 Bultos", "Vel. Entre Tiendas (km/h)"}
                                 else f"{v:.0f}m"
                                 for v in top_int_hi[m_col_i]
                             ],
@@ -5263,9 +5353,9 @@ with tab4:
                                     top_int_hi["Mediana Tipo Camión (min)"],
                                     top_int_hi["Tipo Camión"],
                                     top_int_hi["Base Tipo Camión (Internos / Paradas)"],
-                                    top_int_hi["Paradas Limpias"],
-                                    top_int_hi["Paradas Totales"],
-                                    top_int_hi["Vel. Entre Paradas (km/h)"].fillna(0),
+                                    top_int_hi["Tiendas Limpias"],
+                                    top_int_hi["Tiendas Totales"],
+                                    top_int_hi["Vel. Entre Tiendas (km/h)"].fillna(0),
                                 )
                             )[0],
                             hovertemplate=(
@@ -5281,7 +5371,7 @@ with tab4:
                     max_i_hi = float(top_int_hi[m_col_i].max()) if not top_int_hi.empty else 100.0
                     title_hi_int = (
                         f"⚡ Top {len(top_int_hi)} Mayor Velocidad — {m_lbl_i}"
-                        if m_col_i == "Vel. Entre Paradas (km/h)"
+                        if m_col_i == "Vel. Entre Tiendas (km/h)"
                         else f"🔴 Top {len(top_int_hi)} Mayor Estadía — {m_lbl_i}"
                     )
                     fig_int_hi.update_layout(
@@ -5304,7 +5394,7 @@ with tab4:
                     top_int_lo = top_int_lo.sort_values(m_col_i, ascending=False)
                     c_int_lo = [
                         "#f59e0b"
-                        if m_col_i == "Vel. Entre Paradas (km/h)"
+                        if m_col_i == "Vel. Entre Tiendas (km/h)"
                         else ("#16a34a" if v <= 0 else ("#3b82f6" if v < 15 else "#f59e0b"))
                         for v in top_int_lo["Demora Extra (min)"]
                     ]
@@ -5318,7 +5408,7 @@ with tab4:
                                 f"{v:+.0f}m"
                                 if m_col_i == "Demora Extra (min)"
                                 else f"{v:.1f}"
-                                if m_col_i in {"Min / 100 Bultos", "Vel. Entre Paradas (km/h)"}
+                                if m_col_i in {"Min / 100 Bultos", "Vel. Entre Tiendas (km/h)"}
                                 else f"{v:.0f}m"
                                 for v in top_int_lo[m_col_i]
                             ],
@@ -5329,9 +5419,9 @@ with tab4:
                                     top_int_lo["Mediana Tipo Camión (min)"],
                                     top_int_lo["Tipo Camión"],
                                     top_int_lo["Base Tipo Camión (Internos / Paradas)"],
-                                    top_int_lo["Paradas Limpias"],
-                                    top_int_lo["Paradas Totales"],
-                                    top_int_lo["Vel. Entre Paradas (km/h)"].fillna(0),
+                                    top_int_lo["Tiendas Limpias"],
+                                    top_int_lo["Tiendas Totales"],
+                                    top_int_lo["Vel. Entre Tiendas (km/h)"].fillna(0),
                                 )
                             )[0],
                             hovertemplate=(
@@ -5348,7 +5438,7 @@ with tab4:
                     max_i_lo = float(top_int_lo[m_col_i].max()) if not top_int_lo.empty else 30.0
                     title_lo_int = (
                         f"🐢 Top {len(top_int_lo)} Menor Velocidad — {m_lbl_i}"
-                        if m_col_i == "Vel. Entre Paradas (km/h)"
+                        if m_col_i == "Vel. Entre Tiendas (km/h)"
                         else f"🟢 Top {len(top_int_lo)} Más Ágiles — {m_lbl_i}"
                     )
                     fig_int_lo.update_layout(
@@ -5389,14 +5479,14 @@ with tab4:
                     key="dl_xl_t4",
                 )
 
-        st.dataframe(
+        _render_searchable_dataframe(
             df_rk_internos,
-            use_container_width=True,
-            hide_index=True,
+            key="t4_rk_internos",
+            placeholder="🔍 Buscar interno, dominio/patente, CD o tipo de camión...",
             column_config={
                 "% Represent.": st.column_config.NumberColumn(
                     "% Represent.",
-                    help="Paradas Limpias / Paradas Totales",
+                    help="Tiendas Limpias / Tiendas Totales",
                     format="%.1f%%",
                 ),
                 "Demora Extra (min)": st.column_config.NumberColumn(
@@ -5404,13 +5494,9 @@ with tab4:
                     help="Diferencia en minutos contra la Mediana de su Tipo de Camión",
                     format="%+.1f min",
                 ),
-                "Vel. Entre Paradas (km/h)": st.column_config.NumberColumn(
-                    "Vel. Entre Paradas (km/h)",
+                "Vel. Entre Tiendas (km/h)": st.column_config.NumberColumn(
+                    "Vel. Entre Tiendas (km/h)",
                     format="%.1f km/h",
-                ),
-                "Min / 100 Bultos": st.column_config.NumberColumn(
-                    "Min / 100 Bultos",
-                    format="%.1f",
                 ),
             },
         )
@@ -5525,6 +5611,21 @@ with tab5:
 
         # Seleccionar columnas activas segun el interruptor del usuario
         trips_eval_s5 = trips_eval_s5.copy()
+        _dt_ord_rot = trips_eval_s5["dt_ini_cd_Ajust"].fillna(
+            pd.to_datetime(trips_eval_s5["Fecha_Reparto"].dt.strftime("%Y-%m-%d") + " " + trips_eval_s5["Hora_Reparto"].astype(str), errors="coerce")
+        )
+        trips_eval_s5["_ord_vuelta_num"] = (
+            trips_eval_s5.assign(_dt_r=_dt_ord_rot)
+            .sort_values(["Operacion", "Fecha_Reparto", "Dominio_Clean", "_dt_r", "Id Viaje"])
+            .groupby(["Operacion", "Fecha_Reparto", "Dominio_Clean"])
+            .cumcount()
+            + 1
+        )
+        trips_eval_s5["Rotacion_Vuelta"] = np.where(
+            trips_eval_s5["_ord_vuelta_num"] == 1,
+            "1ª Vuelta",
+            "2ª+ Vuelta",
+        )
         if usar_estadia_cd_ajust:
             trips_eval_s5["Viaje_OK_Activo"] = trips_eval_s5["Viaje_OK_Ajust"]
             trips_eval_s5["dt_ini_cd_Activo"] = trips_eval_s5["dt_ini_cd_Ajust"]
@@ -5687,6 +5788,7 @@ with tab5:
 
             v_dim_map = {
                 "Tipo de Viaje (Directo / Compartido / Rutas)": "Tipo_Viaje",
+                "Rotación (1ª Vuelta vs. 2ª+ Vuelta)": "Rotacion_Vuelta",
                 "Evolución por Mes": "Evol_Mes",
                 "Evolución por Semana": "Evol_Semana",
                 "Evolución por Fecha (Día)": "Evol_Dia",
@@ -5697,6 +5799,7 @@ with tab5:
             v_sub_map = {
                 "Sin sub-corte": None,
                 "Categoría (Cercana vs. Lejana)": "Categoria",
+                "Rotación (1ª Vuelta vs. 2ª+ Vuelta)": "Rotacion_Vuelta",
                 "Tipo de Viaje": "Tipo_Viaje",
                 "Tipo de Vehículo (Nómina)": "Tipo_Vehiculo",
                 "Operación (CD)": "Operacion",
@@ -5759,12 +5862,18 @@ with tab5:
                     df_vp_s5 = _prep_v_dim(df_vp_s5, v_sub_col)
                     df_vt_s5 = _prep_v_dim(df_vt_s5, v_sub_col)
 
-                fixed_ord_v5 = ("Directo (1 tienda)", "Compartido (2 tiendas)", "Rutas (3+ tiendas)") if v_dim_col == "Tipo_Viaje" else None
+                fixed_ord_v5 = (
+                    ("Directo (1 tienda)", "Compartido (2 tiendas)", "Rutas (3+ tiendas)")
+                    if v_dim_col == "Tipo_Viaje"
+                    else (("1ª Vuelta", "2ª+ Vuelta") if v_dim_col == "Rotacion_Vuelta" else None)
+                )
+                fixed_sub_v5 = ("1ª Vuelta", "2ª+ Vuelta") if v_sub_col == "Rotacion_Vuelta" else None
                 nice_v_dim = {
                     "Evol_Mes": "Mes",
                     "Evol_Semana": "Semana",
                     "Evol_Dia": "Fecha",
                     "Tipo_Viaje": "Tipo de Viaje",
+                    "Rotacion_Vuelta": "Rotación",
                     "Tipo_Vehiculo": "Tipo de Vehículo",
                     "Operacion": "Operación",
                     "Categoria": "Categoría",
@@ -5782,6 +5891,7 @@ with tab5:
                     y_range=(0, float(max_dur_v) + 1.0),
                     y_dtick=2,
                     fixed_dim_order=fixed_ord_v5,
+                    fixed_sub_order=fixed_sub_v5,
                     compute_summary_table=True,
                     nice_dim_name=nice_v_dim,
                     summary_mode="viajes",
@@ -5836,7 +5946,7 @@ with tab5:
                 with jb_c1:
                     j_box_dim_map = {
                         "Operación (CD)": "Operacion",
-                        "Cantidad de Vueltas (1 vs. 2+ Vueltas)": "Vueltas_Label",
+                        "Rotación (1 Vuelta vs. 2+ Vueltas)": "Vueltas_Label",
                         "Categoría (Cercana vs. Lejana)": "Categoria_Jornada",
                         "Tipo de Vehículo (Nómina)": "Tipo_Vehiculo",
                         "Evolución por Mes": "Evol_Mes",
@@ -5852,7 +5962,7 @@ with tab5:
                 with jb_c2:
                     j_box_sub_map = {
                         "Sin sub-corte": None,
-                        "Cantidad de Vueltas (1 vs. 2+ Vueltas)": "Vueltas_Label",
+                        "Rotación (1 Vuelta vs. 2+ Vueltas)": "Vueltas_Label",
                         "Categoría (Cercana vs. Lejana)": "Categoria_Jornada",
                         "Operación (CD)": "Operacion",
                     }
@@ -5930,14 +6040,14 @@ with tab5:
 
                 j_cut = st.selectbox(
                     "Abrir tabla resumen de jornadas por:",
-                    options=["Operación (CD)", "Tipo de Vehículo (Nómina)", "Categoría (Cercana vs. Lejana)"],
+                    options=["Operación (CD)", "Rotación (1 Vuelta vs. 2+ Vueltas)", "Tipo de Vehículo (Nómina)", "Categoría (Cercana vs. Lejana)"],
                     index=0,
                     key="s5_j_cut",
                 )
                 j_cut_col = (
                     "Operacion"
                     if j_cut == "Operación (CD)"
-                    else ("Tipo_Vehiculo" if j_cut == "Tipo de Vehículo (Nómina)" else "Categoria_Jornada")
+                    else ("Vueltas_Label" if j_cut.startswith("Rotación") else ("Tipo_Vehiculo" if j_cut == "Tipo de Vehículo (Nómina)" else "Categoria_Jornada"))
                 )
 
                 df_jp = df_jp_base.copy()
