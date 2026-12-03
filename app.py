@@ -232,7 +232,7 @@ def _build_nomina_lookup(nomina_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 19):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 20):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -1008,12 +1008,23 @@ def _add_clean_box_traces(
     use_tukey: bool = True,
     group_name: str = "",
     show_legend: bool = False,
-):
+    exclude_outliers: bool = False,
+    group_idx: int = 0,
+    n_groups: int = 1,
+    cat_order_ref: list | None = None,
+) -> tuple[float | None, float | None]:
     """Dibuja cajas limpias con bigotes Tukey (Q1/Q3 ± 1.5·IQR), puntos atípicos (outliers),
-    marcador rombo rojo P90 y 1 sola tarjeta en español al apoyar el mouse."""
+    marcador rombo rojo P90 y 1 sola tarjeta en español al apoyar el mouse.
+    Si `exclude_outliers=True`, oculta los atípicos y devuelve los límites de los bigotes para hacer zoom en la caja."""
+    w_min_all, w_max_all = [], []
+
     def _build_card(hi_w: float, p90_v: float, q3_v: float, mean_v: float, med_v: float, q1_v: float, lo_w: float, n_cnt: int, n_out: int) -> str:
         header = f"<b>{group_name}</b> (n={n_cnt:,})<br>" if (show_legend and group_name) else f"<b>Muestra: n={n_cnt:,}</b><br>"
-        out_line = f"Atípicos (outliers): <b>{n_out:,}</b><br>" if n_out > 0 else ""
+        out_line = (
+            f"Atípicos ocultos: <b>{n_out:,}</b><br>"
+            if (n_out > 0 and exclude_outliers)
+            else (f"Atípicos (outliers): <b>{n_out:,}</b><br>" if n_out > 0 else "")
+        )
         return (
             f"{header}"
             f"Bigote Máximo: <b>{hi_w:.1f} {unit_suffix}</b><br>"
@@ -1026,16 +1037,21 @@ def _add_clean_box_traces(
             f"{out_line}"
         )
 
-    def _sample_outliers(s_out: pd.Series, max_pts: int = 180) -> np.ndarray:
+    def _sample_outliers(s_out: pd.Series, max_pts: int = 150) -> np.ndarray:
         vals_u = np.round(s_out.values, 1)
         if len(vals_u) <= max_pts:
             return vals_u
-        # Muestreo estratificado por cuantiles para conservar toda la forma de los extremos sin sobrecargar el navegador
         qs = np.linspace(0, 100, max_pts)
         return np.round(np.percentile(vals_u, qs), 1)
 
     if show_legend and group_name:
         x_valid, lf_l, q1_l, med_l, q3_l, uf_l, mean_l, spans_l, cards_l = [], [], [], [], [], [], [], [], []
+        out_gx, out_gy, p90_gx, p90_gy = [], [], [], []
+        cat_to_idx = {c: i for i, c in enumerate(cat_order_ref)} if cat_order_ref else {}
+        # Desplazamiento horizontal exacto para alinear outliers y P90 con cada sub-caja agrupada
+        step_g = (1.0 - 0.18) / max(1, n_groups)
+        x_offset = (group_idx - (n_groups - 1) / 2.0) * step_g
+
         for x_lbl, vals in zip(x_labels, series_list):
             s = vals.dropna()
             if len(s) == 0:
@@ -1046,11 +1062,16 @@ def _add_clean_box_traces(
                 iqr = q3_v - q1_v
                 lo_w = max(float(s.min()), float(q1_v - 1.5 * iqr))
                 hi_w = min(float(s.max()), float(q3_v + 1.5 * iqr))
-                n_out = int(((s < lo_w) | (s > hi_w)).sum())
+                s_outliers = s[(s < lo_w) | (s > hi_w)]
+                n_out = int(len(s_outliers))
             else:
                 lo_w = float(s.min())
                 hi_w = float(s.max())
+                s_outliers = pd.Series(dtype=float)
                 n_out = 0
+
+            w_min_all.append(lo_w)
+            w_max_all.append(hi_w)
             x_valid.append(x_lbl)
             lf_l.append(round(lo_w, 1))
             q1_l.append(round(q1_v, 1))
@@ -1061,8 +1082,21 @@ def _add_clean_box_traces(
             spans_l.append(max(0.2, round(hi_w - lo_w, 1)))
             cards_l.append(_build_card(hi_w, p90_v, q3_v, mean_v, med_v, q1_v, lo_w, len(s), n_out))
 
+            if x_lbl in cat_to_idx:
+                x_num_pos = cat_to_idx[x_lbl] + x_offset
+                if not exclude_outliers:
+                    p90_gx.append(x_num_pos)
+                    p90_gy.append(round(p90_v, 1))
+                    if n_out > 0:
+                        pts_y = _sample_outliers(s_outliers, max_pts=100)
+                        out_gx.extend([x_num_pos] * len(pts_y))
+                        out_gy.extend(pts_y.tolist())
+                elif p90_v <= hi_w:
+                    p90_gx.append(x_num_pos)
+                    p90_gy.append(round(p90_v, 1))
+
         if not x_valid:
-            return
+            return None, None
         col_hex = colors[0]
         fig.add_trace(
             go.Box(
@@ -1096,7 +1130,35 @@ def _add_clean_box_traces(
                 hovertemplate="%{customdata}<extra></extra>",
             )
         )
-        return
+        if out_gx and not exclude_outliers:
+            fig.add_trace(
+                go.Scatter(
+                    x=out_gx,
+                    y=out_gy,
+                    xaxis="x2",
+                    mode="markers",
+                    name="Atípicos (Outliers)",
+                    legendgroup="outliers_grp",
+                    showlegend=(group_idx == 0),
+                    marker=dict(symbol="circle-open", size=4.5, color=col_hex, opacity=0.60, line=dict(width=1.1)),
+                    hovertemplate=f"<b>{group_name}</b><br>Valor atípico: <b>%{{y:.1f}} {unit_suffix}</b><extra></extra>",
+                )
+            )
+        if p90_gx:
+            fig.add_trace(
+                go.Scatter(
+                    x=p90_gx,
+                    y=p90_gy,
+                    xaxis="x2",
+                    mode="markers",
+                    name="P90 (Percentil 90)",
+                    legendgroup="p90_grp",
+                    showlegend=(group_idx == 0),
+                    marker=dict(symbol="diamond", size=7, color="#dc2626", line=dict(width=1, color="#ffffff")),
+                    hoverinfo="skip",
+                )
+            )
+        return (min(w_min_all) if w_min_all else None), (max(w_max_all) if w_max_all else None)
 
     # Caso sin sub-corte: 1 caja por posición X + puntos atípicos (outliers) + rombo P90
     p90_x, p90_y = [], []
@@ -1119,12 +1181,16 @@ def _add_clean_box_traces(
             s_outliers = pd.Series(dtype=float)
             n_out = 0
 
+        w_min_all.append(lo_w)
+        w_max_all.append(hi_w)
         col_hex = colors[idx_b % len(colors)]
         card_txt = _build_card(hi_w, p90_v, q3_v, mean_v, med_v, q1_v, lo_w, len(s), n_out)
-        p90_x.append(x_lbl)
-        p90_y.append(round(p90_v, 1))
 
-        if n_out > 0:
+        if not exclude_outliers or p90_v <= hi_w:
+            p90_x.append(x_lbl)
+            p90_y.append(round(p90_v, 1))
+
+        if n_out > 0 and not exclude_outliers:
             pts_y = _sample_outliers(s_outliers)
             out_x_all.extend([x_lbl] * len(pts_y))
             out_y_all.extend(pts_y.tolist())
@@ -1160,7 +1226,7 @@ def _add_clean_box_traces(
                 hovertemplate="%{customdata}<extra></extra>",
             )
         )
-    if out_x_all:
+    if out_x_all and not exclude_outliers:
         fig.add_trace(
             go.Scatter(
                 x=out_x_all,
@@ -1190,6 +1256,7 @@ def _add_clean_box_traces(
                 hoverinfo="skip",
             )
         )
+    return (min(w_min_all) if w_min_all else None), (max(w_max_all) if w_max_all else None)
 
 
 @st.cache_data(show_spinner=False, max_entries=10, ttl=600)
@@ -1210,6 +1277,7 @@ def _build_grouped_boxplot_cached(
     compute_summary_table: bool = False,
     nice_dim_name: str = "",
     summary_mode: str = "estadias",
+    exclude_outliers: bool = False,
 ):
     """Construye y cachea en RAM (hasta 128 combinaciones) la figura Plotly y su tabla resumen."""
     if df_clean.empty:
@@ -1234,6 +1302,7 @@ def _build_grouped_boxplot_cached(
 
     fig = go.Figure()
     palette = ["#1d4ed8", "#d97706", "#16a34a", "#7c3aed", "#dc2626", "#0891b2", "#475569"]
+    whisker_mins, whisker_maxs = [], []
 
     if sub_col is None:
         x_lbls, s_list, c_list = [], [], []
@@ -1244,7 +1313,7 @@ def _build_grouped_boxplot_cached(
             x_lbls.append(f"{cv}<br>(n={len(vals):,})" if is_temp else f"{cv} (n={len(vals):,})")
             s_list.append(vals)
             c_list.append("#1d4ed8" if is_temp else palette[idx_c % len(palette)])
-        _add_clean_box_traces(
+        w_lo, w_hi = _add_clean_box_traces(
             fig,
             x_lbls,
             s_list,
@@ -1252,7 +1321,12 @@ def _build_grouped_boxplot_cached(
             unit_suffix=unit_suffix,
             use_tukey=use_tukey,
             show_legend=False,
+            exclude_outliers=exclude_outliers,
         )
+        if w_lo is not None:
+            whisker_mins.append(w_lo)
+        if w_hi is not None:
+            whisker_maxs.append(w_hi)
         fig.update_layout(barmode="overlay", showlegend=True)
     else:
         if fixed_sub_order is not None:
@@ -1274,7 +1348,7 @@ def _build_grouped_boxplot_cached(
                     continue
                 xc.append(cv)
                 ser_sub.append(v_sub)
-            _add_clean_box_traces(
+            w_lo, w_hi = _add_clean_box_traces(
                 fig,
                 xc,
                 ser_sub,
@@ -1283,21 +1357,45 @@ def _build_grouped_boxplot_cached(
                 use_tukey=use_tukey,
                 group_name=sv,
                 show_legend=True,
+                exclude_outliers=exclude_outliers,
+                group_idx=idx_s,
+                n_groups=len(sub_vals),
+                cat_order_ref=cat_order,
             )
+            if w_lo is not None:
+                whisker_mins.append(w_lo)
+            if w_hi is not None:
+                whisker_maxs.append(w_hi)
         fig.update_layout(
             boxmode="group",
             barmode="group",
             xaxis=dict(categoryorder="array", categoryarray=cat_order),
+            xaxis2=dict(
+                overlaying="x",
+                range=[-0.5, len(cat_order) - 0.5],
+                showticklabels=False,
+                showgrid=False,
+                zeroline=False,
+                fixedrange=True,
+            ),
             showlegend=True,
         )
 
     yaxis_cfg = dict(title=y_title)
-    if y_range is not None:
-        yaxis_cfg["range"] = list(y_range)
+    if exclude_outliers and whisker_maxs:
+        lo_bound = min(whisker_mins) if whisker_mins else 0.0
+        hi_bound = max(whisker_maxs)
+        pad_y = max(1.0, (hi_bound - lo_bound) * 0.12)
+        yaxis_cfg["range"] = [max(0.0, lo_bound - pad_y * 0.4), hi_bound + pad_y]
         yaxis_cfg["zeroline"] = True
         yaxis_cfg["zerolinecolor"] = "#cbd5e1"
-    if y_dtick is not None:
-        yaxis_cfg["dtick"] = y_dtick
+    else:
+        if y_range is not None:
+            yaxis_cfg["range"] = list(y_range)
+            yaxis_cfg["zeroline"] = True
+            yaxis_cfg["zerolinecolor"] = "#cbd5e1"
+        if y_dtick is not None:
+            yaxis_cfg["dtick"] = y_dtick
 
     fig.update_layout(
         title=chart_title if chart_title else None,
@@ -4316,7 +4414,7 @@ with tab3:
                 "Operación (CD)": "Operacion",
             }
 
-            bx_c1, bx_c2 = st.columns([1.35, 1.15])
+            bx_c1, bx_c2, bx_c3 = st.columns([1.3, 1.05, 0.7])
             with bx_c1:
                 dim_label_s3 = st.selectbox(
                     "Agrupar eje principal por (segmento, período o tienda):",
@@ -4331,6 +4429,9 @@ with tab3:
                     index=0,
                     key="s3_sub_sel",
                 )
+            with bx_c3:
+                st.write("")
+                excl_out_s3 = st.checkbox("Excluir atípicos", value=False, key="s3_excl_out_box")
 
             dim_col = dim_map_s3[dim_label_s3]
             sub_col = sub_map_s3[sub_label_s3]
@@ -4491,6 +4592,7 @@ with tab3:
                 compute_summary_table=True,
                 nice_dim_name=nice_dim_name,
                 summary_mode="estadias",
+                exclude_outliers=bool(excl_out_s3),
             )
             st.plotly_chart(fig_box, use_container_width=True)
 
@@ -4509,7 +4611,7 @@ with tab3:
                         "Desglose operativo sobre las tiendas limpias con sensor de puerta válido (timestamps de puerta convertidos automáticamente de **UTC a hora Argentina UTC-3** "
                         "y filtrando aperturas de prueba `< 2 min`)."
                     )
-                    dp_c1, dp_c2 = st.columns([1.2, 1.3])
+                    dp_c1, dp_c2, dp_c3 = st.columns([1.15, 1.2, 0.7])
                     with dp_c1:
                         dp_dim_map = {
                             "Operación (CD)": "Operacion",
@@ -4535,6 +4637,9 @@ with tab3:
                             index=0,
                             key="s3_door_fase_box_sel",
                         )
+                    with dp_c3:
+                        st.write("")
+                        excl_out_door = st.checkbox("Excluir atípicos", value=False, key="s3_door_excl_out")
                     dp_col = dp_dim_map[dp_dim_lbl]
                     fase_box_col = fase_box_map[fase_box_lbl]
 
@@ -4560,6 +4665,7 @@ with tab3:
                         chart_title=f"Distribución por {dp_dim_lbl} — {fase_box_lbl}",
                         fixed_dim_order=fixed_ord_dp,
                         compute_summary_table=False,
+                        exclude_outliers=bool(excl_out_door),
                     )
                     st.plotly_chart(fig_door_box, use_container_width=True)
 
@@ -5209,12 +5315,17 @@ with tab4:
                 "Operación (CD)": "Operacion",
                 "Categoría (Cercana vs. Lejana)": "Categoria",
             }
-            vdim_lbl = st.selectbox(
-                "Agrupar eje principal por (segmento o período):",
-                options=list(vdim_map.keys()),
-                index=0,
-                key="s4_dim_box",
-            )
+            v_bc1, v_bc2 = st.columns([2.2, 0.8])
+            with v_bc1:
+                vdim_lbl = st.selectbox(
+                    "Agrupar eje principal por (segmento o período):",
+                    options=list(vdim_map.keys()),
+                    index=0,
+                    key="s4_dim_box",
+                )
+            with v_bc2:
+                st.write("")
+                excl_out_s4 = st.checkbox("Excluir atípicos", value=False, key="s4_excl_out_box")
             vdim_col = vdim_map[vdim_lbl]
 
             if not tr_clean.empty:
@@ -5265,6 +5376,7 @@ with tab4:
                     use_tukey=bool(tukey_v),
                     fixed_sub_order=("Salida Depósito (CD -> 1ª Tienda)", "Entre Tiendas (Tienda -> Tienda)"),
                     compute_summary_table=False,
+                    exclude_outliers=bool(excl_out_s4),
                 )
                 st.plotly_chart(fig_vbox, use_container_width=True)
 
@@ -5936,11 +6048,14 @@ with tab5:
                 "Operación (CD)": "Operacion",
             }
 
-            vc_1, vc_2 = st.columns([1.3, 1.2])
+            vc_1, vc_2, vc_3 = st.columns([1.25, 1.05, 0.7])
             with vc_1:
                 v_dim_lbl = st.selectbox("Agrupar viajes por (segmento o período):", list(v_dim_map.keys()), index=0, key="s5_v_dim")
             with vc_2:
                 v_sub_lbl = st.selectbox("Sub-dividir cajas por color:", list(v_sub_map.keys()), index=1, key="s5_v_sub")
+            with vc_3:
+                st.write("")
+                excl_out_s5v = st.checkbox("Excluir atípicos", value=False, key="s5_v_excl_out")
 
             v_dim_col = v_dim_map[v_dim_lbl]
             v_sub_col = v_sub_map[v_sub_lbl]
@@ -6026,6 +6141,7 @@ with tab5:
                     compute_summary_table=True,
                     nice_dim_name=nice_v_dim,
                     summary_mode="viajes",
+                    exclude_outliers=bool(excl_out_s5v),
                 )
                 st.plotly_chart(fig_vbox_s5, use_container_width=True)
 
@@ -6103,7 +6219,6 @@ with tab5:
                     unsafe_allow_html=True,
                 )
 
-            rc1, rc2 = st.columns([1.3, 1.2])
             r_dim_map = {
                 "Tipo de Viaje (1 / 2 / 3 / Rutas +3 tiendas)": "Tipo_Viaje",
                 "Operación (CD)": "Operacion",
@@ -6118,10 +6233,14 @@ with tab5:
                 "Tipo de Viaje": "Tipo_Viaje",
                 "Operación (CD)": "Operacion",
             }
+            rc1, rc2, rc3 = st.columns([1.25, 1.05, 0.7])
             with rc1:
                 r_dim_lbl = st.selectbox("Agrupar tiempo en viaje por:", list(r_dim_map.keys()), index=0, key="s5_ruta_dim")
             with rc2:
                 r_sub_lbl = st.selectbox("Sub-dividir cajas de tiempo en viaje por:", list(r_sub_map.keys()), index=0, key="s5_ruta_sub")
+            with rc3:
+                st.write("")
+                excl_out_s5r = st.checkbox("Excluir atípicos", value=False, key="s5_ruta_excl_out")
 
             r_dim_col = r_dim_map[r_dim_lbl]
             r_sub_col = r_sub_map[r_sub_lbl]
@@ -6157,6 +6276,7 @@ with tab5:
                 use_tukey=bool(tukey_j),
                 fixed_dim_order=fixed_ord_r,
                 compute_summary_table=False,
+                exclude_outliers=bool(excl_out_s5r),
             )
             st.plotly_chart(fig_ruta_box, use_container_width=True)
 
@@ -6193,7 +6313,7 @@ with tab5:
                     df_jp_base = df_jp_base[df_jp_base["Categoria_Jornada"] == cat_j_sel].copy()
                     df_jt_base = df_jt_base[df_jt_base["Categoria_Jornada"] == cat_j_sel].copy()
 
-                jb_c1, jb_c2 = st.columns([1.3, 1.2])
+                jb_c1, jb_c2, jb_c3 = st.columns([1.25, 1.05, 0.7])
                 with jb_c1:
                     j_box_dim_map = {
                         "Operación (CD)": "Operacion",
@@ -6223,6 +6343,9 @@ with tab5:
                         index=1,
                         key="s5_j_box_sub",
                     )
+                with jb_c3:
+                    st.write("")
+                    excl_out_s5j = st.checkbox("Excluir atípicos", value=False, key="s5_j_excl_out")
 
                 j_dim_col = j_box_dim_map[j_box_dim_lbl]
                 j_sub_col = j_box_sub_map[j_box_sub_lbl]
@@ -6286,6 +6409,7 @@ with tab5:
                         fixed_dim_order=fixed_ord_j5,
                         fixed_sub_order=fixed_sub_j5,
                         compute_summary_table=False,
+                        exclude_outliers=bool(excl_out_s5j),
                     )
                     st.plotly_chart(fig_jbox, use_container_width=True)
 
