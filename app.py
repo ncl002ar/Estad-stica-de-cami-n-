@@ -232,7 +232,7 @@ def _build_nomina_lookup(nomina_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 20):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 21):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -1470,49 +1470,10 @@ def _build_grouped_boxplot_cached(
 def _render_searchable_dataframe(
     df: pd.DataFrame,
     key: str,
-    placeholder: str = "🔽 Filtrar por título de columna...",
+    placeholder: str = "",
     column_config: dict | None = None,
 ):
-    if df is None or df.empty:
-        st.dataframe(df, use_container_width=True, hide_index=True, column_config=column_config)
-        return
-
-    df_show = df.copy()
-    cols = list(df_show.columns)
-
-    fc1, fc2 = st.columns([2.5, 0.8])
-    with fc1:
-        active_cols = st.multiselect(
-            "Filtrar por título de columna:",
-            options=cols,
-            default=[],
-            placeholder="🔽 Elegí un título de columna para filtrar (ej. CD, Interno, Dominio, Tienda)...",
-            label_visibility="collapsed",
-            key=f"hdr_cols_{key}",
-        )
-
-    if active_cols:
-        sub_ui = st.columns(min(len(active_cols), 4))
-        for idx_c, col_name in enumerate(active_cols):
-            ser = df_show[col_name]
-            opts = sorted(
-                [str(v) for v in ser.dropna().unique() if str(v).strip() != ""],
-                key=lambda x: (0, float(x.replace(",", "."))) if x.replace(",", ".").replace("-", "").replace(".", "", 1).isdigit() else (1, x),
-            )
-            with sub_ui[idx_c % 4]:
-                sel_vals = st.multiselect(
-                    f"🔽 {col_name}",
-                    options=opts,
-                    default=[],
-                    placeholder=f"{col_name}: Todos ({len(opts)})",
-                    key=f"hdr_val_{key}_{col_name}",
-                )
-                if sel_vals:
-                    df_show = df_show[df_show[col_name].astype(str).isin(set(sel_vals))]
-
-    with fc2:
-        st.caption(f"Mostrando **{len(df_show):,}** de **{len(df):,}** filas".replace(",", "."))
-    st.dataframe(df_show, use_container_width=True, hide_index=True, column_config=column_config)
+    st.dataframe(df, use_container_width=True, hide_index=True, column_config=column_config)
 
 
 def build_audit_excel(df_gap, df_solo_tms, df_store_diff, df_dup, df_inv) -> bytes:
@@ -4692,7 +4653,16 @@ with tab3:
                                 "% Tiempo Descarga": pct_prod_d,
                             }
                         )
-                    df_door_res = pd.DataFrame(door_rows).sort_values("Con Sensor Puerta", ascending=False)
+                    df_door_res = pd.DataFrame(door_rows)
+                    if not df_door_res.empty:
+                        if dp_col == "Operacion":
+                            df_door_res = df_door_res.sort_values(dp_dim_lbl, ascending=True).reset_index(drop=True)
+                        elif dp_col == "Tipo_Viaje":
+                            ord_tv_map = {"1 tienda": 0, "2 tiendas": 1, "3 tiendas": 2, "Rutas +3 tiendas": 3}
+                            df_door_res["_ord"] = df_door_res[dp_dim_lbl].map(ord_tv_map).fillna(99)
+                            df_door_res = df_door_res.sort_values("_ord").drop(columns=["_ord"]).reset_index(drop=True)
+                        else:
+                            df_door_res = df_door_res.sort_values("Con Sensor Puerta", ascending=False).reset_index(drop=True)
                     if not df_door_res.empty:
                         fig_door = go.Figure()
                         fig_door.add_trace(
