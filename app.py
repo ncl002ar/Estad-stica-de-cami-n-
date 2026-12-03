@@ -232,7 +232,7 @@ def _build_nomina_lookup(nomina_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 29):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 30):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -1337,7 +1337,7 @@ def _build_grouped_boxplot_cached(
         elif sub_col == "Vueltas_Label":
             sub_vals = [s for s in ("1 Vuelta", "2 Vueltas", "3+ Vueltas") if s in df_clean[sub_col].unique()]
         elif sub_col == "Rotacion_Vuelta":
-            sub_vals = [s for s in ("Rotación 1 (1 viaje/día)", "Rotación 2+ (2+ viajes/día)") if s in df_clean[sub_col].unique()]
+            sub_vals = [s for s in ("Rotación 1", "Rotación 2+") if s in df_clean[sub_col].unique()]
         else:
             sub_vals = sorted(df_clean[sub_col].unique().tolist())
         for idx_s, sv in enumerate(sub_vals):
@@ -4569,7 +4569,7 @@ with tab3:
                 )
             with bx_c3:
                 st.write("")
-                excl_out_s3 = st.checkbox("Excluir atípicos", value=False, key="s3_excl_out_box")
+                excl_out_s3 = st.checkbox("Excluir atípicos", value=True, key="s3_excl_out_box")
 
             dim_col = dim_map_s3[dim_label_s3]
             sub_col = sub_map_s3[sub_label_s3]
@@ -4777,7 +4777,7 @@ with tab3:
                         )
                     with dp_c3:
                         st.write("")
-                        excl_out_door = st.checkbox("Excluir atípicos", value=False, key="s3_door_excl_out")
+                        excl_out_door = st.checkbox("Excluir atípicos", value=True, key="s3_door_excl_out")
                     dp_col = dp_dim_map[dp_dim_lbl]
                     fase_box_col = fase_box_map[fase_box_lbl]
 
@@ -5432,7 +5432,7 @@ with tab4:
                 r_sub_lbl4 = st.selectbox("Sub-dividir por color:", list(r_sub_map4.keys()), index=0 if cat_v_sel == "Todas" else 1, key="s4_ruta_sub")
             with rc4:
                 st.write("")
-                excl_out_s4r = st.checkbox("Excluir atípicos", value=False, key="s4_ruta_excl_out")
+                excl_out_s4r = st.checkbox("Excluir atípicos", value=True, key="s4_ruta_excl_out")
 
             r_dim_col4 = r_dim_map4[r_dim_lbl4]
             r_sub_col4 = r_sub_map4[r_sub_lbl4]
@@ -5742,7 +5742,7 @@ with tab4:
                     )
                 with v_bc2:
                     st.write("")
-                    excl_out_s4 = st.checkbox("Excluir atípicos", value=False, key="s4_excl_out_box")
+                    excl_out_s4 = st.checkbox("Excluir atípicos", value=True, key="s4_excl_out_box")
                 vdim_col = vdim_map[vdim_lbl]
 
                 if not tr_clean.empty and cds_s4_vbox_sel:
@@ -6280,8 +6280,8 @@ with tab5:
         )
         trips_eval_s5["Rotacion_Vuelta"] = np.where(
             trips_eval_s5["_viajes_dia_unidad"] == 1,
-            "Rotación 1 (1 viaje/día)",
-            "Rotación 2+ (2+ viajes/día)",
+            "Rotación 1",
+            "Rotación 2+",
         )
         if usar_estadia_cd_ajust:
             trips_eval_s5["Viaje_OK_Activo"] = trips_eval_s5["Viaje_OK_Ajust"]
@@ -6467,9 +6467,17 @@ with tab5:
         def _render_s5_viajes_fragment():
             st.markdown("### 1. Duración, Composición y Evolución Temporal de Viajes")
 
+            cat_v5_sel = st.radio(
+                "Filtrar Categoría de Viaje (Cercana vs. Lejana):",
+                options=["Todas", "Cercana", "Lejana"],
+                index=0,
+                horizontal=True,
+                key="s5_v_cat_radio",
+            )
+
             v_dim_map = {
                 "Tipo de Viaje (1 / 2 / 3 / Rutas +3 tiendas)": "Tipo_Viaje",
-                "Rotación del Interno en el Día (Rot. 1 vs. Rot. 2+)": "Rotacion_Vuelta",
+                "Rotación del Interno en el Día": "Rotacion_Vuelta",
                 "Evolución por Mes": "Evol_Mes",
                 "Evolución por Semana": "Evol_Semana",
                 "Evolución por Fecha (Día)": "Evol_Dia",
@@ -6480,7 +6488,7 @@ with tab5:
             v_sub_map = {
                 "Sin sub-corte": None,
                 "Categoría (Cercana vs. Lejana)": "Categoria",
-                "Rotación del Interno en el Día (Rot. 1 vs. Rot. 2+)": "Rotacion_Vuelta",
+                "Rotación del Interno en el Día": "Rotacion_Vuelta",
                 "Tipo de Viaje": "Tipo_Viaje",
                 "Tipo de Vehículo (Nómina)": "Tipo_Vehiculo",
                 "Operación (CD)": "Operacion",
@@ -6490,20 +6498,28 @@ with tab5:
             with vc_1:
                 v_dim_lbl = st.selectbox("Agrupar viajes por (segmento o período):", list(v_dim_map.keys()), index=0, key="s5_v_dim")
             with vc_2:
-                v_sub_lbl = st.selectbox("Sub-dividir cajas por color:", list(v_sub_map.keys()), index=1, key="s5_v_sub")
+                v_sub_lbl = st.selectbox(
+                    "Sub-dividir cajas por color:",
+                    list(v_sub_map.keys()),
+                    index=1 if cat_v5_sel == "Todas" else 0,
+                    key="s5_v_sub",
+                )
             with vc_3:
                 st.write("")
-                excl_out_s5v = st.checkbox("Excluir atípicos", value=False, key="s5_v_excl_out")
+                excl_out_s5v = st.checkbox("Excluir atípicos", value=True, key="s5_v_excl_out")
 
             v_dim_col = v_dim_map[v_dim_lbl]
             v_sub_col = v_sub_map[v_sub_lbl]
-            if v_sub_col == v_dim_col:
+            if v_sub_col == v_dim_col or (cat_v5_sel != "Todas" and v_sub_col == "Categoria"):
                 v_sub_col = None
 
             df_v_res = pd.DataFrame()
             if not viajes_ok_s5.empty:
                 df_vp_s5 = viajes_ok_s5.copy()
                 df_vt_s5 = trips_eval_s5.copy()
+                if cat_v5_sel != "Todas":
+                    df_vp_s5 = df_vp_s5[df_vp_s5["Categoria"] == cat_v5_sel].copy()
+                    df_vt_s5 = df_vt_s5[df_vt_s5["Categoria"] == cat_v5_sel].copy()
 
                 if v_dim_col == "Evol_Dia":
                     sems_v5_disp = (
@@ -6549,9 +6565,9 @@ with tab5:
                 fixed_ord_v5 = (
                     ("1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas")
                     if v_dim_col == "Tipo_Viaje"
-                    else (("Rotación 1 (1 viaje/día)", "Rotación 2+ (2+ viajes/día)") if v_dim_col == "Rotacion_Vuelta" else None)
+                    else (("Rotación 1", "Rotación 2+") if v_dim_col == "Rotacion_Vuelta" else None)
                 )
-                fixed_sub_v5 = ("Rotación 1 (1 viaje/día)", "Rotación 2+ (2+ viajes/día)") if v_sub_col == "Rotacion_Vuelta" else None
+                fixed_sub_v5 = ("Rotación 1", "Rotación 2+") if v_sub_col == "Rotacion_Vuelta" else None
                 nice_v_dim = {
                     "Evol_Mes": "Mes",
                     "Evol_Semana": "Semana",
@@ -6583,35 +6599,32 @@ with tab5:
                 )
                 st.plotly_chart(fig_vbox_s5, use_container_width=True)
 
-                st.dataframe(
-                    df_v_res,
-                    use_container_width=True,
-                    hide_index=True,
-                    column_config={
-                        "% Represent.": st.column_config.NumberColumn("% Represent.", format="%.1f%%"),
-                    },
+                # Orden exacto del eje X del diagrama de cajas superior para replicarlo en las barras apiladas
+                box_x_order_v5 = (
+                    df_v_res[nice_v_dim].drop_duplicates().tolist()
+                    if (not df_v_res.empty and nice_v_dim in df_v_res.columns)
+                    else []
                 )
 
-                # Composición de Fases del Viaje (Horas y % de cada etapa)
+                # Composición de Fases del Viaje (sincronizada automáticamente con los filtros y el orden del gráfico superior)
                 with st.expander("🧩 Composición del Viaje: Horas y % por Etapa (Estadía CD + Tiempo en Viaje + Estadía Tiendas)", expanded=True):
-                    comp_v_dim = st.radio(
-                        "Ver composición de fases del viaje por:",
-                        options=["Tipo de Viaje", "Operación (CD)", "Categoría (Cercana vs. Lejana)", "Tipo de Vehículo (Nómina)"],
-                        index=0,
-                        horizontal=True,
-                        key="s5_comp_v_dim",
+                    st.caption(
+                        "Sincronizado con los filtros y la agrupación del diagrama de cajas superior. "
+                        "Cada segmento muestra las **horas medianas de esa etapa** y el **% de participación** sobre el tiempo del viaje "
+                        "(la suma de medianas independientes de cada etapa puede diferir levemente de la mediana del viaje total)."
                     )
-                    cv_col = {
-                        "Tipo de Viaje": "Tipo_Viaje",
-                        "Operación (CD)": "Operacion",
-                        "Categoría (Cercana vs. Lejana)": "Categoria",
-                        "Tipo de Vehículo (Nómina)": "Tipo_Vehiculo",
-                    }[comp_v_dim]
+                    grp_cols_cv = [v_dim_col] if v_sub_col is None else [v_dim_col, v_sub_col]
+                    tot_cv_map = df_vt_s5.groupby(grp_cols_cv).size().to_dict()
 
-                    df_cv = viajes_ok_s5.copy()
-                    df_cv["_grp"] = "CD " + df_cv[cv_col].astype(str) if cv_col == "Operacion" else df_cv[cv_col].fillna("Sin dato").astype(str)
                     cv_rows = []
-                    for kv, gv in df_cv.groupby("_grp"):
+                    for keys_cv, gv in df_vp_s5.groupby(grp_cols_cv):
+                        if not isinstance(keys_cv, tuple):
+                            keys_cv = (keys_cv,)
+                        lk_cv = keys_cv[0] if len(keys_cv) == 1 else keys_cv
+                        n_tot_cv = int(tot_cv_map.get(lk_cv, len(gv)))
+                        n_ok_cv = int(len(gv))
+                        pct_rep_cv = round((n_ok_cv / n_tot_cv * 100), 1) if n_tot_cv > 0 else 100.0
+
                         m_cd = float(gv["Tiempo_CD_hs"].median())
                         m_ru = float(gv["Tiempo_Ruta_hs"].median())
                         m_ti = float(gv["Tiempo_Tiendas_hs"].median())
@@ -6619,76 +6632,109 @@ with tab5:
                         p_cd = round(m_cd / s_tot * 100, 1) if s_tot > 0 else 0.0
                         p_ru = round(m_ru / s_tot * 100, 1) if s_tot > 0 else 0.0
                         p_ti = round(100.0 - p_cd - p_ru, 1) if s_tot > 0 else 0.0
-                        cv_rows.append(
+
+                        x_bar_lbl = str(keys_cv[0]) if v_sub_col is None else f"{keys_cv[0]} · {keys_cv[1]}"
+                        row_cv = {
+                            nice_v_dim: keys_cv[0],
+                        }
+                        if v_sub_col is not None:
+                            row_cv["Sub-corte"] = keys_cv[1]
+                        row_cv.update(
                             {
-                                comp_v_dim: kv,
-                                "Viajes": int(len(gv)),
+                                "_x_bar": x_bar_lbl,
+                                "_ord_main": box_x_order_v5.index(keys_cv[0]) if keys_cv[0] in box_x_order_v5 else 999,
+                                "_ord_sub": str(keys_cv[1]) if v_sub_col is not None else "",
+                                "Viajes Totales": n_tot_cv,
+                                "Viajes OK": n_ok_cv,
+                                "% Represent.": pct_rep_cv,
                                 "Estadía CD (hs)": round(m_cd, 2),
-                                "% CD": p_cd,
+                                "% Tiempo CD": p_cd,
                                 "Tiempo en Viaje (hs)": round(m_ru, 2),
-                                "% Viaje": p_ru,
+                                "% Tiempo Viaje": p_ru,
                                 "Estadía Tiendas (hs)": round(m_ti, 2),
-                                "% Tiendas": p_ti,
+                                "% Tiempo Tiendas": p_ti,
                                 "Suma Fases (hs)": round(s_tot, 2),
                                 "Mediana Viaje Total (hs)": round(float(gv["Duracion_Viaje_hs"].median()), 2),
                             }
                         )
+                        cv_rows.append(row_cv)
+
                     df_cv_res = pd.DataFrame(cv_rows)
                     if not df_cv_res.empty:
-                        if cv_col == "Tipo_Viaje":
-                            ord_m = {"1 tienda": 0, "2 tiendas": 1, "3 tiendas": 2, "Rutas +3 tiendas": 3}
-                            df_cv_res["_o"] = df_cv_res[comp_v_dim].map(ord_m).fillna(99)
-                            df_cv_res = df_cv_res.sort_values("_o").drop(columns=["_o"]).reset_index(drop=True)
-                        elif cv_col == "Operacion":
-                            df_cv_res = df_cv_res.sort_values(comp_v_dim).reset_index(drop=True)
+                        df_cv_res = df_cv_res.sort_values(["_ord_main", "_ord_sub"]).reset_index(drop=True)
 
                         fig_cv = go.Figure()
                         fig_cv.add_trace(
                             go.Bar(
-                                x=df_cv_res[comp_v_dim],
+                                x=df_cv_res["_x_bar"],
                                 y=df_cv_res["Estadía CD (hs)"],
-                                name="1. Estadía en CD",
+                                name="1. Estadía en CD (base)",
                                 marker_color="#64748b",
-                                text=[f"{h:.1f}h ({p:.0f}%)" for h, p in zip(df_cv_res["Estadía CD (hs)"], df_cv_res["% CD"])],
+                                text=[f"{h:.1f}h ({p:.0f}%)" for h, p in zip(df_cv_res["Estadía CD (hs)"], df_cv_res["% Tiempo CD"])],
                                 textposition="inside",
                             )
                         )
                         fig_cv.add_trace(
                             go.Bar(
-                                x=df_cv_res[comp_v_dim],
+                                x=df_cv_res["_x_bar"],
                                 y=df_cv_res["Tiempo en Viaje (hs)"],
-                                name="2. Tiempo en Viaje (Ruta)",
+                                name="2. Tiempo en Viaje (medio)",
                                 marker_color="#1d4ed8",
-                                text=[f"{h:.1f}h ({p:.0f}%)" for h, p in zip(df_cv_res["Tiempo en Viaje (hs)"], df_cv_res["% Viaje"])],
+                                text=[f"{h:.1f}h ({p:.0f}%)" for h, p in zip(df_cv_res["Tiempo en Viaje (hs)"], df_cv_res["% Tiempo Viaje"])],
                                 textposition="inside",
                             )
                         )
                         fig_cv.add_trace(
                             go.Bar(
-                                x=df_cv_res[comp_v_dim],
+                                x=df_cv_res["_x_bar"],
                                 y=df_cv_res["Estadía Tiendas (hs)"],
-                                name="3. Estadía en Tiendas",
+                                name="3. Estadía en Tiendas (tope)",
                                 marker_color="#d97706",
-                                text=[f"{h:.1f}h ({p:.0f}%)" for h, p in zip(df_cv_res["Estadía Tiendas (hs)"], df_cv_res["% Tiendas"])],
+                                text=[f"{h:.1f}h ({p:.0f}%)" for h, p in zip(df_cv_res["Estadía Tiendas (hs)"], df_cv_res["% Tiempo Tiendas"])],
                                 textposition="inside",
                             )
                         )
+                        # Etiqueta superior con el total de horas de cada barra apilada
+                        fig_cv.add_trace(
+                            go.Scatter(
+                                x=df_cv_res["_x_bar"],
+                                y=df_cv_res["Suma Fases (hs)"],
+                                mode="text",
+                                text=[f"<b>{tot_h:.2f}h</b>" for tot_h in df_cv_res["Suma Fases (hs)"]],
+                                textposition="top center",
+                                textfont=dict(size=11.5, color="#0f172a"),
+                                showlegend=False,
+                                hoverinfo="skip",
+                            )
+                        )
+                        max_bar_v = float(df_cv_res["Suma Fases (hs)"].max()) if not df_cv_res.empty else 8.0
                         fig_cv.update_layout(
                             barmode="stack",
-                            height=330,
-                            margin=dict(l=20, r=20, t=28, b=20),
-                            yaxis_title="Horas (Mediana por Etapa)",
-                            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+                            height=360,
+                            margin=dict(l=20, r=20, t=36, b=20),
+                            yaxis=dict(title="Horas (Mediana por Etapa)", range=[0, max_bar_v * 1.16]),
+                            xaxis=dict(tickangle=-30 if len(df_cv_res) > 8 else 0),
+                            legend=dict(
+                                orientation="h",
+                                yanchor="bottom",
+                                y=1.02,
+                                xanchor="right",
+                                x=1,
+                                traceorder="normal",
+                            ),
                         )
                         st.plotly_chart(fig_cv, use_container_width=True)
+
+                        cols_cv_show = [c for c in df_cv_res.columns if not c.startswith("_")]
                         st.dataframe(
-                            df_cv_res,
+                            df_cv_res[cols_cv_show],
                             use_container_width=True,
                             hide_index=True,
                             column_config={
-                                "% CD": st.column_config.NumberColumn("% CD", format="%.1f%%"),
-                                "% Viaje": st.column_config.NumberColumn("% Viaje", format="%.1f%%"),
-                                "% Tiendas": st.column_config.NumberColumn("% Tiendas", format="%.1f%%"),
+                                "% Represent.": st.column_config.NumberColumn("% Represent.", format="%.1f%%"),
+                                "% Tiempo CD": st.column_config.NumberColumn("% Tiempo CD", format="%.1f%%"),
+                                "% Tiempo Viaje": st.column_config.NumberColumn("% Tiempo Viaje", format="%.1f%%"),
+                                "% Tiempo Tiendas": st.column_config.NumberColumn("% Tiempo Tiendas", format="%.1f%%"),
                             },
                         )
             st.session_state["_s5_v_res"] = df_v_res
@@ -6757,14 +6803,15 @@ with tab5:
                     )
                 with jb_c3:
                     st.write("")
-                    excl_out_s5j = st.checkbox("Excluir atípicos", value=False, key="s5_j_excl_out")
+                    excl_out_s5j = st.checkbox("Excluir atípicos", value=True, key="s5_j_excl_out")
 
                 j_dim_col = j_box_dim_map[j_box_dim_lbl]
                 j_sub_col = j_box_sub_map[j_box_sub_lbl]
-                if j_sub_col == j_dim_col:
+                if j_sub_col == j_dim_col or (cat_j_sel != "Todas" and j_sub_col == "Categoria_Jornada"):
                     j_sub_col = None
 
                 df_jplot = df_jp_base.copy()
+                df_jtot_plot = df_jt_base.copy()
                 if j_dim_col == "Evol_Dia" and not df_jplot.empty:
                     sems_j5_disp = (
                         df_jplot[["Semana_Sort", "Semana_Label"]]
@@ -6782,9 +6829,16 @@ with tab5:
                     )
                     if sems_j5_sel:
                         df_jplot = df_jplot[df_jplot["Semana_Label"].isin(sems_j5_sel)].copy()
+                        df_jtot_plot = df_jtot_plot[df_jtot_plot["Semana_Label"].isin(sems_j5_sel)].copy()
 
                 def _prep_j_col(d_in: pd.DataFrame, col_m: str) -> pd.DataFrame:
                     d = d_in.copy()
+                    if col_m == "Vueltas_Label" and "Vueltas_Label" not in d.columns:
+                        d["Vueltas_Label"] = np.select(
+                            [d["Viajes_Plan_Dia"] == 1, d["Viajes_Plan_Dia"] == 2],
+                            ["1 Vuelta", "2 Vueltas"],
+                            default="3+ Vueltas",
+                        )
                     if col_m == "Evol_Mes":
                         d["_p_sort"] = d["Fecha_Reparto"].dt.to_period("M").dt.start_time
                         d[col_m] = d["_p_sort"].dt.strftime("%Y-%m")
@@ -6801,8 +6855,10 @@ with tab5:
 
                 if not df_jplot.empty:
                     df_jplot = _prep_j_col(df_jplot, j_dim_col)
+                    df_jtot_plot = _prep_j_col(df_jtot_plot, j_dim_col)
                     if j_sub_col is not None:
                         df_jplot = _prep_j_col(df_jplot, j_sub_col)
+                        df_jtot_plot = _prep_j_col(df_jtot_plot, j_sub_col)
 
                     fixed_ord_j5 = ("1 Vuelta", "2 Vueltas", "3+ Vueltas") if j_dim_col == "Vueltas_Label" else None
                     fixed_sub_j5 = ("1 Vuelta", "2 Vueltas", "3+ Vueltas") if j_sub_col == "Vueltas_Label" else None
@@ -6825,175 +6881,175 @@ with tab5:
                     )
                     st.plotly_chart(fig_jbox, use_container_width=True)
 
-                j_cut = st.selectbox(
-                    "Abrir tabla resumen de jornadas por:",
-                    options=["Operación (CD)", "Rotación (1 Vuelta vs. 2+ Vueltas)", "Tipo de Vehículo (Nómina)", "Categoría (Cercana vs. Lejana)"],
-                    index=0,
-                    key="s5_j_cut",
-                )
-                j_cut_col = (
-                    "Operacion"
-                    if j_cut == "Operación (CD)"
-                    else ("Vueltas_Label" if j_cut.startswith("Rotación") else ("Tipo_Vehiculo" if j_cut == "Tipo de Vehículo (Nómina)" else "Categoria_Jornada"))
-                )
-
-                df_jp = df_jp_base.copy()
-                df_jt = df_jt_base.copy()
-                if j_cut_col == "Operacion":
-                    df_jp[j_cut_col] = "CD " + df_jp[j_cut_col].astype(str)
-                    df_jt[j_cut_col] = "CD " + df_jt[j_cut_col].astype(str)
+                # Orden exacto del eje X del diagrama de cajas de jornadas
+                if fixed_ord_j5 is not None:
+                    box_x_order_j5 = [c for c in fixed_ord_j5 if c in df_jplot[j_dim_col].unique()]
+                elif j_dim_col in {"Evol_Mes", "Evol_Dia"} and "_p_sort" in df_jplot.columns:
+                    box_x_order_j5 = df_jplot[["_p_sort", j_dim_col]].drop_duplicates().sort_values("_p_sort")[j_dim_col].tolist()
+                elif j_dim_col == "Evol_Semana" and "Semana_Sort" in df_jplot.columns:
+                    box_x_order_j5 = df_jplot[["Semana_Sort", j_dim_col]].drop_duplicates().sort_values("Semana_Sort")[j_dim_col].tolist()
+                elif j_dim_col == "Operacion":
+                    box_x_order_j5 = sorted(df_jplot[j_dim_col].unique().tolist())
                 else:
-                    df_jp[j_cut_col] = df_jp[j_cut_col].fillna("Sin dato").astype(str)
-                    df_jt[j_cut_col] = df_jt[j_cut_col].fillna("Sin dato").astype(str)
+                    box_x_order_j5 = df_jplot.groupby(j_dim_col)["Duracion_Jornada_hs"].median().sort_values(ascending=False).index.tolist() if not df_jplot.empty else []
 
-                tot_j_map = df_jt.groupby(j_cut_col).size().to_dict()
+                nice_j_dim = {
+                    "Evol_Mes": "Mes",
+                    "Evol_Semana": "Semana",
+                    "Evol_Dia": "Fecha",
+                    "Vueltas_Label": "Rotación",
+                    "Tipo_Vehiculo": "Tipo de Vehículo",
+                    "Operacion": "Operación",
+                    "Categoria_Jornada": "Categoría",
+                }.get(j_dim_col, j_dim_col)
 
-                j_rows = []
-                for k_val, grp in df_jp.groupby(j_cut_col):
-                    j_tot_k = int(tot_j_map.get(k_val, len(grp)))
-                    j_ok_k = int(len(grp))
-                    pct_rep_j = round((j_ok_k / j_tot_k * 100), 1) if j_tot_k > 0 else 100.0
-                    g1 = grp[grp["Vueltas_Label"] == "1 Vuelta"]
-                    g2 = grp[grp["Vueltas_Label"] == "2 Vueltas"]
-                    g3 = grp[grp["Vueltas_Label"] == "3+ Vueltas"]
-                    j_rows.append(
-                        {
-                            j_cut: k_val,
-                            "Jornadas Totales": j_tot_k,
-                            "Jornadas Limpias": j_ok_k,
-                            "% Represent.": pct_rep_j,
-                            "1 Vuelta": int(len(g1)),
-                            "2 Vueltas": int(len(g2)),
-                            "3+ Vueltas": int(len(g3)),
-                            "Med. 1 Vuelta (hs)": round(float(g1["Duracion_Jornada_hs"].median()), 1) if len(g1) > 0 else None,
-                            "Med. 2 Vueltas (hs)": round(float(g2["Duracion_Jornada_hs"].median()), 1) if len(g2) > 0 else None,
-                            "P90 Jornada (hs)": round(float(np.percentile(grp["Duracion_Jornada_hs"], 90)), 1),
-                            "Mediana KMS/Día": round(float(grp["KMS_Dia"].median()), 1),
-                        }
-                    )
-                df_j_res = pd.DataFrame(j_rows).sort_values("Jornadas Limpias", ascending=False)
-                st.dataframe(
-                    df_j_res,
-                    use_container_width=True,
-                    hide_index=True,
-                    column_config={
-                        "% Represent.": st.column_config.NumberColumn("% Represent.", format="%.1f%%"),
-                    },
-                )
-
-                # Composición de Fases de la Jornada (Horas y % de cada etapa del día)
+                # Composición de Fases de la Jornada (sincronizada con el diagrama de cajas de jornadas)
                 with st.expander("🧩 Composición de la Jornada: Horas y % por Etapa (Estadía CD + Tiempo en Viaje + Estadía Tiendas + Entre Vueltas)", expanded=True):
-                    comp_j_dim = st.radio(
-                        "Ver composición de fases de la jornada por:",
-                        options=["Rotación (1 Vuelta vs. 2+ Vueltas)", "Operación (CD)", "Categoría (Cercana vs. Lejana)", "Tipo de Vehículo (Nómina)"],
-                        index=0,
-                        horizontal=True,
-                        key="s5_comp_j_dim",
+                    st.caption(
+                        "Sincronizado con los filtros y la agrupación del diagrama de cajas de jornadas superior. "
+                        "Muestra **Jornadas Totales**, **Jornadas Limpias (%)** y la mediana de horas y % de participación de cada etapa del día."
                     )
-                    cj_col = {
-                        "Rotación (1 Vuelta vs. 2+ Vueltas)": "Vueltas_Label",
-                        "Operación (CD)": "Operacion",
-                        "Categoría (Cercana vs. Lejana)": "Categoria_Jornada",
-                        "Tipo de Vehículo (Nómina)": "Tipo_Vehiculo",
-                    }[comp_j_dim]
+                    if not df_jplot.empty:
+                        grp_cols_cj = [j_dim_col] if j_sub_col is None else [j_dim_col, j_sub_col]
+                        tot_cj_map = df_jtot_plot.groupby(grp_cols_cj).size().to_dict()
 
-                    df_cj = df_jp_base.copy()
-                    df_cj["_grp"] = "CD " + df_cj[cj_col].astype(str) if cj_col == "Operacion" else df_cj[cj_col].fillna("Sin dato").astype(str)
-                    cj_rows = []
-                    for kj, gj in df_cj.groupby("_grp"):
-                        m_cd = float(gj["J_CD_hs"].median())
-                        m_ru = float(gj["J_Ruta_hs"].median())
-                        m_ti = float(gj["J_Tiendas_hs"].median())
-                        m_ev = float(gj["J_Entre_Vueltas_hs"].median())
-                        s_tot = m_cd + m_ru + m_ti + m_ev
-                        p_cd = round(m_cd / s_tot * 100, 1) if s_tot > 0 else 0.0
-                        p_ru = round(m_ru / s_tot * 100, 1) if s_tot > 0 else 0.0
-                        p_ti = round(m_ti / s_tot * 100, 1) if s_tot > 0 else 0.0
-                        p_ev = round(max(0.0, 100.0 - p_cd - p_ru - p_ti), 1) if s_tot > 0 else 0.0
-                        cj_rows.append(
-                            {
-                                comp_j_dim: kj,
-                                "Jornadas": int(len(gj)),
-                                "Estadía CD (hs)": round(m_cd, 2),
-                                "% CD": p_cd,
-                                "Tiempo en Viaje (hs)": round(m_ru, 2),
-                                "% Viaje": p_ru,
-                                "Estadía Tiendas (hs)": round(m_ti, 2),
-                                "% Tiendas": p_ti,
-                                "Entre Vueltas (hs)": round(m_ev, 2),
-                                "% Entre Vueltas": p_ev,
-                                "Mediana Jornada Total (hs)": round(float(gj["Duracion_Jornada_hs"].median()), 2),
+                        cj_rows = []
+                        for keys_cj, gj in df_jplot.groupby(grp_cols_cj):
+                            if not isinstance(keys_cj, tuple):
+                                keys_cj = (keys_cj,)
+                            lk_cj = keys_cj[0] if len(keys_cj) == 1 else keys_cj
+                            n_tot_cj = int(tot_cj_map.get(lk_cj, len(gj)))
+                            n_ok_cj = int(len(gj))
+                            pct_rep_cj = round((n_ok_cj / n_tot_cj * 100), 1) if n_tot_cj > 0 else 100.0
+
+                            m_cd = float(gj["J_CD_hs"].median())
+                            m_ru = float(gj["J_Ruta_hs"].median())
+                            m_ti = float(gj["J_Tiendas_hs"].median())
+                            m_ev = float(gj["J_Entre_Vueltas_hs"].median())
+                            s_tot = m_cd + m_ru + m_ti + m_ev
+                            p_cd = round(m_cd / s_tot * 100, 1) if s_tot > 0 else 0.0
+                            p_ru = round(m_ru / s_tot * 100, 1) if s_tot > 0 else 0.0
+                            p_ti = round(m_ti / s_tot * 100, 1) if s_tot > 0 else 0.0
+                            p_ev = round(max(0.0, 100.0 - p_cd - p_ru - p_ti), 1) if s_tot > 0 else 0.0
+
+                            x_bar_j = str(keys_cj[0]) if j_sub_col is None else f"{keys_cj[0]} · {keys_cj[1]}"
+                            row_cj = {
+                                nice_j_dim: keys_cj[0],
                             }
-                        )
-                    df_cj_res = pd.DataFrame(cj_rows)
-                    if not df_cj_res.empty:
-                        if cj_col == "Vueltas_Label":
-                            ord_vlt = {"1 Vuelta": 0, "2 Vueltas": 1, "3+ Vueltas": 2}
-                            df_cj_res["_o"] = df_cj_res[comp_j_dim].map(ord_vlt).fillna(99)
-                            df_cj_res = df_cj_res.sort_values("_o").drop(columns=["_o"]).reset_index(drop=True)
-                        elif cj_col == "Operacion":
-                            df_cj_res = df_cj_res.sort_values(comp_j_dim).reset_index(drop=True)
+                            if j_sub_col is not None:
+                                row_cj["Sub-corte"] = keys_cj[1]
+                            row_cj.update(
+                                {
+                                    "_x_bar": x_bar_j,
+                                    "_ord_main": box_x_order_j5.index(keys_cj[0]) if keys_cj[0] in box_x_order_j5 else 999,
+                                    "_ord_sub": str(keys_cj[1]) if j_sub_col is not None else "",
+                                    "Jornadas Totales": n_tot_cj,
+                                    "Jornadas Limpias": n_ok_cj,
+                                    "% Represent.": pct_rep_cj,
+                                    "Estadía CD (hs)": round(m_cd, 2),
+                                    "% Tiempo CD": p_cd,
+                                    "Tiempo en Viaje (hs)": round(m_ru, 2),
+                                    "% Tiempo Viaje": p_ru,
+                                    "Estadía Tiendas (hs)": round(m_ti, 2),
+                                    "% Tiempo Tiendas": p_ti,
+                                    "Entre Vueltas (hs)": round(m_ev, 2),
+                                    "% Entre Vueltas": p_ev,
+                                    "Suma Fases (hs)": round(s_tot, 2),
+                                    "Mediana Jornada Total (hs)": round(float(gj["Duracion_Jornada_hs"].median()), 2),
+                                }
+                            )
+                            cj_rows.append(row_cj)
 
-                        fig_cj = go.Figure()
-                        fig_cj.add_trace(
-                            go.Bar(
-                                x=df_cj_res[comp_j_dim],
-                                y=df_cj_res["Estadía CD (hs)"],
-                                name="1. Estadía en CD",
-                                marker_color="#64748b",
-                                text=[f"{h:.1f}h ({p:.0f}%)" for h, p in zip(df_cj_res["Estadía CD (hs)"], df_cj_res["% CD"])],
-                                textposition="inside",
+                        df_cj_res = pd.DataFrame(cj_rows)
+                        if not df_cj_res.empty:
+                            df_cj_res = df_cj_res.sort_values(["_ord_main", "_ord_sub"]).reset_index(drop=True)
+
+                            fig_cj = go.Figure()
+                            fig_cj.add_trace(
+                                go.Bar(
+                                    x=df_cj_res["_x_bar"],
+                                    y=df_cj_res["Estadía CD (hs)"],
+                                    name="1. Estadía en CD (base)",
+                                    marker_color="#64748b",
+                                    text=[f"{h:.1f}h ({p:.0f}%)" for h, p in zip(df_cj_res["Estadía CD (hs)"], df_cj_res["% Tiempo CD"])],
+                                    textposition="inside",
+                                )
                             )
-                        )
-                        fig_cj.add_trace(
-                            go.Bar(
-                                x=df_cj_res[comp_j_dim],
-                                y=df_cj_res["Tiempo en Viaje (hs)"],
-                                name="2. Tiempo en Viaje (Ruta)",
-                                marker_color="#1d4ed8",
-                                text=[f"{h:.1f}h ({p:.0f}%)" for h, p in zip(df_cj_res["Tiempo en Viaje (hs)"], df_cj_res["% Viaje"])],
-                                textposition="inside",
+                            fig_cj.add_trace(
+                                go.Bar(
+                                    x=df_cj_res["_x_bar"],
+                                    y=df_cj_res["Tiempo en Viaje (hs)"],
+                                    name="2. Tiempo en Viaje",
+                                    marker_color="#1d4ed8",
+                                    text=[f"{h:.1f}h ({p:.0f}%)" for h, p in zip(df_cj_res["Tiempo en Viaje (hs)"], df_cj_res["% Tiempo Viaje"])],
+                                    textposition="inside",
+                                )
                             )
-                        )
-                        fig_cj.add_trace(
-                            go.Bar(
-                                x=df_cj_res[comp_j_dim],
-                                y=df_cj_res["Estadía Tiendas (hs)"],
-                                name="3. Estadía en Tiendas",
-                                marker_color="#d97706",
-                                text=[f"{h:.1f}h ({p:.0f}%)" for h, p in zip(df_cj_res["Estadía Tiendas (hs)"], df_cj_res["% Tiendas"])],
-                                textposition="inside",
+                            fig_cj.add_trace(
+                                go.Bar(
+                                    x=df_cj_res["_x_bar"],
+                                    y=df_cj_res["Estadía Tiendas (hs)"],
+                                    name="3. Estadía en Tiendas",
+                                    marker_color="#d97706",
+                                    text=[f"{h:.1f}h ({p:.0f}%)" for h, p in zip(df_cj_res["Estadía Tiendas (hs)"], df_cj_res["% Tiempo Tiendas"])],
+                                    textposition="inside",
+                                )
                             )
-                        )
-                        fig_cj.add_trace(
-                            go.Bar(
-                                x=df_cj_res[comp_j_dim],
-                                y=df_cj_res["Entre Vueltas (hs)"],
-                                name="4. Retorno / Re-carga Entre Vueltas",
-                                marker_color="#7c3aed",
-                                text=[f"{h:.1f}h ({p:.0f}%)" if h > 0.05 else "" for h, p in zip(df_cj_res["Entre Vueltas (hs)"], df_cj_res["% Entre Vueltas"])],
-                                textposition="inside",
+                            fig_cj.add_trace(
+                                go.Bar(
+                                    x=df_cj_res["_x_bar"],
+                                    y=df_cj_res["Entre Vueltas (hs)"],
+                                    name="4. Entre Vueltas (tope)",
+                                    marker_color="#7c3aed",
+                                    text=[f"{h:.1f}h ({p:.0f}%)" if h > 0.05 else "" for h, p in zip(df_cj_res["Entre Vueltas (hs)"], df_cj_res["% Entre Vueltas"])],
+                                    textposition="inside",
+                                )
                             )
-                        )
-                        fig_cj.update_layout(
-                            barmode="stack",
-                            height=340,
-                            margin=dict(l=20, r=20, t=28, b=20),
-                            yaxis_title="Horas (Mediana por Etapa)",
-                            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-                        )
-                        st.plotly_chart(fig_cj, use_container_width=True)
-                        st.dataframe(
-                            df_cj_res,
-                            use_container_width=True,
-                            hide_index=True,
-                            column_config={
-                                "% CD": st.column_config.NumberColumn("% CD", format="%.1f%%"),
-                                "% Viaje": st.column_config.NumberColumn("% Viaje", format="%.1f%%"),
-                                "% Tiendas": st.column_config.NumberColumn("% Tiendas", format="%.1f%%"),
-                                "% Entre Vueltas": st.column_config.NumberColumn("% Entre Vueltas", format="%.1f%%"),
-                            },
-                        )
+                            fig_cj.add_trace(
+                                go.Scatter(
+                                    x=df_cj_res["_x_bar"],
+                                    y=df_cj_res["Suma Fases (hs)"],
+                                    mode="text",
+                                    text=[f"<b>{tot_h:.2f}h</b>" for tot_h in df_cj_res["Suma Fases (hs)"]],
+                                    textposition="top center",
+                                    textfont=dict(size=11.5, color="#0f172a"),
+                                    showlegend=False,
+                                    hoverinfo="skip",
+                                )
+                            )
+                            max_bar_j = float(df_cj_res["Suma Fases (hs)"].max()) if not df_cj_res.empty else 12.0
+                            fig_cj.update_layout(
+                                barmode="stack",
+                                height=360,
+                                margin=dict(l=20, r=20, t=36, b=20),
+                                yaxis=dict(title="Horas (Mediana por Etapa)", range=[0, max_bar_j * 1.16]),
+                                xaxis=dict(tickangle=-30 if len(df_cj_res) > 8 else 0),
+                                legend=dict(
+                                    orientation="h",
+                                    yanchor="bottom",
+                                    y=1.02,
+                                    xanchor="right",
+                                    x=1,
+                                    traceorder="normal",
+                                ),
+                            )
+                            st.plotly_chart(fig_cj, use_container_width=True)
+
+                            cols_cj_show = [c for c in df_cj_res.columns if not c.startswith("_")]
+                            st.dataframe(
+                                df_cj_res[cols_cj_show],
+                                use_container_width=True,
+                                hide_index=True,
+                                column_config={
+                                    "% Represent.": st.column_config.NumberColumn("% Represent.", format="%.1f%%"),
+                                    "% Tiempo CD": st.column_config.NumberColumn("% Tiempo CD", format="%.1f%%"),
+                                    "% Tiempo Viaje": st.column_config.NumberColumn("% Tiempo Viaje", format="%.1f%%"),
+                                    "% Tiempo Tiendas": st.column_config.NumberColumn("% Tiempo Tiendas", format="%.1f%%"),
+                                    "% Entre Vueltas": st.column_config.NumberColumn("% Entre Vueltas", format="%.1f%%"),
+                                },
+                            )
+                            df_j_res = df_cj_res[cols_cj_show].copy()
+
             st.session_state["_s5_j_res"] = df_j_res
 
         _render_s5_jornadas_fragment()
