@@ -232,7 +232,7 @@ def _build_nomina_lookup(nomina_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 21):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 24):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -1336,7 +1336,7 @@ def _build_grouped_boxplot_cached(
         elif sub_col == "Vueltas_Label":
             sub_vals = [s for s in ("1 Vuelta", "2 Vueltas", "3+ Vueltas") if s in df_clean[sub_col].unique()]
         elif sub_col == "Rotacion_Vuelta":
-            sub_vals = [s for s in ("1ª Vuelta", "2ª+ Vuelta") if s in df_clean[sub_col].unique()]
+            sub_vals = [s for s in ("Rotación 1 (1 viaje/día)", "Rotación 2+ (2+ viajes/día)") if s in df_clean[sub_col].unique()]
         else:
             sub_vals = sorted(df_clean[sub_col].unique().tolist())
         for idx_s, sv in enumerate(sub_vals):
@@ -5355,9 +5355,212 @@ with tab4:
         st.divider()
 
         # -------------------------------------------------------------------------
-        # BLOQUE 3: ESTADIAS EN TIENDA POR OPERACION (CD) Y TIPO DE CAMION (NOMINA)
+        # BLOQUE 3: TIEMPOS EN VIAJE (CONDUCCIÓN EFECTIVA) Y KMS RECORRIDOS
         # -------------------------------------------------------------------------
-        st.markdown("### 3. Estadías en Tienda por Operación (CD) y Tipo de Camión (Nómina)")
+        @_ui_fragment
+        def _render_s4_tiempo_viaje_kms_fragment():
+            st.markdown("### 3. Tiempos en Viaje (Conducción Efectiva) y Kilómetros Recorridos")
+            st.caption(
+                "Analiza el **tiempo neto de conducción en ruta** (sin estadías en CD ni en tiendas) y los **kilómetros recorridos por viaje**, "
+                "identificando carga operativa y eficiencia de recorrido por flota y CD."
+            )
+
+            # Reconstruir duración neta de ruta y KMS sobre viajes válidos de dq_trips_filt + dq_stores_filt
+            st_agg_v4 = (
+                dq_stores_filt.groupby("Id Viaje", as_index=False)
+                .agg(
+                    Ini_1ra=("dt_ini_real", "min"),
+                    Fin_Ult=("dt_fin_real", "max"),
+                    Est_Tiendas_min=("Tiempo de Estadia", "sum"),
+                )
+            )
+            tv_df = dq_trips_filt.merge(st_agg_v4, on="Id Viaje", how="left")
+            if cat_v_sel != "Todas":
+                tv_df = tv_df[tv_df["Categoria"] == cat_v_sel].copy()
+
+            tv_df["dt_ini_cd"] = pd.to_datetime(tv_df["Ini_CD_Origen"], format="%d/%m/%Y %H:%M:%S", errors="coerce")
+            tv_df["dt_fin_cd"] = pd.to_datetime(tv_df["Fin_CD_Origen"], format="%d/%m/%Y %H:%M:%S", errors="coerce")
+            # Tiempo de conducción = (Salida CD -> Fin Última Tienda) - Estadía Tiendas, o suma de Tiempo en Viaje de paradas si falta sello CD
+            t_viaje_paradas_s = (
+                dq_stores_filt[dq_stores_filt["Tiempo en Viaje"].fillna(0) > 0]
+                .groupby("Id Viaje")["Tiempo en Viaje"]
+                .sum()
+            )
+            t_ruta_cd_min = (
+                ((tv_df["Fin_Ult"] - tv_df["dt_fin_cd"]).dt.total_seconds() / 60.0) - tv_df["Est_Tiendas_min"].fillna(0.0)
+            )
+            tv_df["Tiempo_Conduccion_min"] = np.where(
+                t_ruta_cd_min.notna() & (t_ruta_cd_min > 0),
+                t_ruta_cd_min,
+                tv_df["Id Viaje"].map(t_viaje_paradas_s),
+            )
+            tv_df["Tiempo_Conduccion_hs"] = (tv_df["Tiempo_Conduccion_min"] / 60.0).round(2)
+
+            tv_clean = tv_df[
+                tv_df["Todas_Tiendas_OK"]
+                & (tv_df["KMS_Total"].fillna(0) > 0)
+                & (tv_df["KMS_Total"].fillna(0) <= 1500)
+                & (tv_df["Tiempo_Conduccion_hs"].fillna(0) > 0.1)
+                & (tv_df["Tiempo_Conduccion_hs"].fillna(0) <= 14.0)
+            ].copy()
+
+            if tv_clean.empty:
+                st.info("No hay viajes con tiempos de conducción y KMS limpios para los filtros activos.")
+                return
+
+            med_kms_v = float(tv_clean["KMS_Total"].median())
+            p25_kms_v = float(np.percentile(tv_clean["KMS_Total"], 25))
+            p75_kms_v = float(np.percentile(tv_clean["KMS_Total"], 75))
+            p90_kms_v = float(np.percentile(tv_clean["KMS_Total"], 90))
+            tot_kms_sum = float(tv_clean["KMS_Total"].sum())
+
+            med_cond_hs = float(tv_clean["Tiempo_Conduccion_hs"].median())
+            p25_cond_hs = float(np.percentile(tv_clean["Tiempo_Conduccion_hs"], 25))
+            p75_cond_hs = float(np.percentile(tv_clean["Tiempo_Conduccion_hs"], 75))
+            p90_cond_hs = float(np.percentile(tv_clean["Tiempo_Conduccion_hs"], 90))
+
+            tv_clean["KMS_por_Tienda"] = (tv_clean["KMS_Total"] / tv_clean["Tiendas_Plan_Viaje"].replace(0, np.nan)).round(1)
+            med_kms_tienda = float(tv_clean["KMS_por_Tienda"].median())
+
+            tk1, tk2, tk3 = st.columns(3)
+            with tk1:
+                st.markdown(
+                    _kpi_card_html(
+                        "Mediana Tiempo en Viaje (Ruta)",
+                        f"{med_cond_hs:.2f} hs",
+                        f"P25: {p25_cond_hs:.2f} hs  |  P75: {p75_cond_hs:.2f} hs",
+                        "#1d4ed8",
+                        f"Percentil 90 (crítico): <b>{p90_cond_hs:.2f} hs</b> ({_fmt_int(len(tv_clean))} viajes)",
+                    ),
+                    unsafe_allow_html=True,
+                )
+            with tk2:
+                st.markdown(
+                    _kpi_card_html(
+                        "Mediana Kilómetros por Viaje",
+                        f"{med_kms_v:.1f} km",
+                        f"P25: {p25_kms_v:.0f} km  |  P75: {p75_kms_v:.0f} km  |  P90: {p90_kms_v:.0f} km",
+                        "#16a34a",
+                        f"Total acumulado muestra: <b>{_fmt_int(int(round(tot_kms_sum)))} km</b>",
+                    ),
+                    unsafe_allow_html=True,
+                )
+            with tk3:
+                st.markdown(
+                    _kpi_card_html(
+                        "Intensidad Kilométrica por Tienda",
+                        f"{med_kms_tienda:.1f} km/tienda",
+                        "Mediana de KMS recorridos por parada entregada",
+                        "#0f172a",
+                        "Mide dispersión geográfica del reparto",
+                    ),
+                    unsafe_allow_html=True,
+                )
+
+            rc1, rc2, rc3, rc4 = st.columns([1.15, 1.15, 1.0, 0.7])
+            with rc1:
+                met_tv_lbl = st.selectbox(
+                    "Métrica a graficar:",
+                    options=["Tiempo en Viaje (horas)", "Kilómetros Recorridos (km)"],
+                    index=0,
+                    key="s4_tv_metric_sel",
+                )
+            with rc2:
+                r_dim_map4 = {
+                    "Tipo de Viaje (1 / 2 / 3 / Rutas +3 tiendas)": "Tipo_Viaje",
+                    "Operación (CD)": "Operacion",
+                    "Tipo de Vehículo (Nómina)": "Tipo_Vehiculo",
+                    "Categoría (Cercana vs. Lejana)": "Categoria",
+                    "Evolución por Semana": "Evol_Semana",
+                    "Evolución por Mes": "Evol_Mes",
+                }
+                r_dim_lbl4 = st.selectbox("Agrupar eje principal por:", list(r_dim_map4.keys()), index=0, key="s4_ruta_dim")
+            with rc3:
+                r_sub_map4 = {
+                    "Categoría (Cercana vs. Lejana)": "Categoria",
+                    "Sin sub-corte": None,
+                    "Tipo de Viaje": "Tipo_Viaje",
+                    "Operación (CD)": "Operacion",
+                }
+                r_sub_lbl4 = st.selectbox("Sub-dividir por color:", list(r_sub_map4.keys()), index=0, key="s4_ruta_sub")
+            with rc4:
+                st.write("")
+                excl_out_s4r = st.checkbox("Excluir atípicos", value=False, key="s4_ruta_excl_out")
+
+            r_dim_col4 = r_dim_map4[r_dim_lbl4]
+            r_sub_col4 = r_sub_map4[r_sub_lbl4]
+            if r_sub_col4 == r_dim_col4:
+                r_sub_col4 = None
+
+            def _prep_r4(d_in: pd.DataFrame, col_m: str) -> pd.DataFrame:
+                d = d_in.copy()
+                if col_m == "Evol_Mes":
+                    d["_p_sort"] = d["Fecha_Reparto"].dt.to_period("M").dt.start_time
+                    d[col_m] = d["_p_sort"].dt.strftime("%Y-%m")
+                elif col_m == "Evol_Semana":
+                    d[col_m] = d["Semana_Label"]
+                elif col_m == "Operacion":
+                    d[col_m] = "CD " + d[col_m].astype(str)
+                else:
+                    d[col_m] = d[col_m].fillna("Sin dato").astype(str)
+                return d
+
+            df_rplot4 = _prep_r4(tv_clean, r_dim_col4)
+            if r_sub_col4 is not None:
+                df_rplot4 = _prep_r4(df_rplot4, r_sub_col4)
+
+            is_kms_m = met_tv_lbl.startswith("Kilómetros")
+            val_c4 = "KMS_Total" if is_kms_m else "Tiempo_Conduccion_hs"
+            unit_c4 = "km" if is_kms_m else "hs"
+            y_tit_c4 = "Kilómetros Recorridos por Viaje (km)" if is_kms_m else "Tiempo en Viaje / Conducción (horas)"
+            fixed_ord_r4 = ("1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas") if r_dim_col4 == "Tipo_Viaje" else None
+
+            fig_ruta_box4, _ = _build_grouped_boxplot_cached(
+                df_rplot4,
+                None,
+                val_col=val_c4,
+                dim_col=r_dim_col4,
+                sub_col=r_sub_col4,
+                unit_suffix=unit_c4,
+                y_title=y_tit_c4,
+                use_tukey=bool(tukey_v),
+                fixed_dim_order=fixed_ord_r4,
+                compute_summary_table=False,
+                exclude_outliers=bool(excl_out_s4r),
+            )
+            st.plotly_chart(fig_ruta_box4, use_container_width=True)
+
+            # Tabla resumen de KMS y Tiempo en Viaje por CD y Tipo de Viaje
+            res_tv_rows = []
+            for (op_k, tv_k), g_tv in tv_clean.groupby(["Operacion", "Tipo_Viaje"]):
+                res_tv_rows.append(
+                    {
+                        "CD": f"CD {int(op_k)}",
+                        "Tipo de Viaje": tv_k,
+                        "Viajes": int(len(g_tv)),
+                        "Mediana KMS": round(float(g_tv["KMS_Total"].median()), 1),
+                        "P90 KMS": round(float(np.percentile(g_tv["KMS_Total"], 90)), 1),
+                        "KMS / Tienda": round(float(g_tv["KMS_por_Tienda"].median()), 1),
+                        "Med. Tiempo Viaje (hs)": round(float(g_tv["Tiempo_Conduccion_hs"].median()), 2),
+                        "P90 Tiempo Viaje (hs)": round(float(np.percentile(g_tv["Tiempo_Conduccion_hs"], 90)), 2),
+                    }
+                )
+            if res_tv_rows:
+                with st.expander("📋 Ver tabla resumen de KMS y Tiempos en Viaje por CD y Tipo de Viaje", expanded=False):
+                    st.dataframe(
+                        pd.DataFrame(res_tv_rows).sort_values(["CD", "Tipo de Viaje"]),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+
+        _render_s4_tiempo_viaje_kms_fragment()
+
+        st.divider()
+
+        # -------------------------------------------------------------------------
+        # BLOQUE 4: ESTADIAS EN TIENDA POR OPERACION (CD) Y TIPO DE CAMION (NOMINA)
+        # -------------------------------------------------------------------------
+        st.markdown("### 4. Estadías en Tienda por Operación (CD) y Tipo de Camión (Nómina)")
         st.caption(
             "Mediana de tiempo de descarga en tienda y representatividad **`limpios / totales (%)`** según el porte del vehículo (`Nomina.xlsx`)."
         )
@@ -5423,7 +5626,7 @@ with tab4:
             # -------------------------------------------------------------------------
             # BLOQUE 4: RANKING DE INTERNOS / UNIDADES (MAYOR DEMORA vs. MAS AGILES)
             # -------------------------------------------------------------------------
-            st.markdown("### 4. Ranking de Internos: Mayor Estadía vs. Más Ágiles (vs. Mediana Tipo Camión × Tipo Viaje)")
+            st.markdown("### 5. Ranking de Internos: Mayor Estadía vs. Más Ágiles (vs. Mediana Tipo Camión × Tipo Viaje)")
             st.caption(
                 "Compara la **Mediana de Estadía** de cada Interno contra la **Mediana exacta de su Segmento (`Tipo Camión × Tipo de Viaje`)**, "
                 "mostrando también sus **Tiendas Totales** vs. **Tiendas Limpias** y su **Velocidad Entre Tiendas**."
@@ -5723,7 +5926,7 @@ with tab4:
 with tab5:
     @_ui_fragment
     def _render_tab5_fragment():
-        st.subheader("Viajes y Jornadas Diarias (1 Vuelta vs. 2+ Vueltas)")
+        st.subheader("Viajes y Jornadas Diarias")
         st.caption(
             "Permite evaluar **dos escenarios**: **Solo Datos Reales** (únicamente viajes con entrada/salida real en CD y estadía <= 3 hs) "
             "o **Base Estimada con Estadía CD Ajustable** (imputando el tiempo estándar de carga por CD cuando falta el dato por interfaz "
@@ -5827,17 +6030,14 @@ with tab5:
         _dt_ord_rot = trips_eval_s5["dt_ini_cd_Ajust"].fillna(
             pd.to_datetime(trips_eval_s5["Fecha_Reparto"].dt.strftime("%Y-%m-%d") + " " + trips_eval_s5["Hora_Reparto"].astype(str), errors="coerce")
         )
-        trips_eval_s5["_ord_vuelta_num"] = (
-            trips_eval_s5.assign(_dt_r=_dt_ord_rot)
-            .sort_values(["Operacion", "Fecha_Reparto", "Dominio_Clean", "_dt_r", "Id Viaje"])
-            .groupby(["Operacion", "Fecha_Reparto", "Dominio_Clean"])
-            .cumcount()
-            + 1
+        trips_eval_s5["_viajes_dia_unidad"] = (
+            trips_eval_s5.groupby(["Operacion", "Fecha_Reparto", "Dominio_Clean"])["Id Viaje"]
+            .transform("nunique")
         )
         trips_eval_s5["Rotacion_Vuelta"] = np.where(
-            trips_eval_s5["_ord_vuelta_num"] == 1,
-            "1ª Vuelta",
-            "2ª+ Vuelta",
+            trips_eval_s5["_viajes_dia_unidad"] == 1,
+            "Rotación 1 (1 viaje/día)",
+            "Rotación 2+ (2+ viajes/día)",
         )
         if usar_estadia_cd_ajust:
             trips_eval_s5["Viaje_OK_Activo"] = trips_eval_s5["Viaje_OK_Ajust"]
@@ -5859,11 +6059,37 @@ with tab5:
             .clip(lower=0.0)
             .round(2)
         )
+        # Sumar horas de cada fase por camión-día para descomponer la jornada completa
+        j_fases_day = (
+            trips_eval_s5[trips_eval_s5["Viaje_OK_Activo"]]
+            .groupby(["Operacion", "Fecha_Reparto", "Dominio_Clean"], as_index=False)
+            .agg(
+                J_CD_hs=("Tiempo_CD_hs", "sum"),
+                J_Ruta_hs=("Tiempo_Ruta_hs", "sum"),
+                J_Tiendas_hs=("Tiempo_Tiendas_hs", "sum"),
+            )
+        )
 
         viajes_ok_s5 = trips_eval_s5[trips_eval_s5["Viaje_OK_Activo"]].copy()
 
         if not jornadas_all.empty:
-            jornadas_clean_s5 = jornadas_all[jornadas_all["Jornada_Limpia"]].copy()
+            jornadas_clean_s5 = jornadas_all[jornadas_all["Jornada_Limpia"]].merge(
+                j_fases_day, on=["Operacion", "Fecha_Reparto", "Dominio_Clean"], how="left"
+            )
+            jornadas_clean_s5["J_CD_hs"] = jornadas_clean_s5["J_CD_hs"].fillna(0.0).round(2)
+            jornadas_clean_s5["J_Ruta_hs"] = jornadas_clean_s5["J_Ruta_hs"].fillna(0.0).round(2)
+            jornadas_clean_s5["J_Tiendas_hs"] = jornadas_clean_s5["J_Tiendas_hs"].fillna(0.0).round(2)
+            # Tiempo entre vueltas (retorno vuelta 1 + espera en patio antes de activar vuelta 2)
+            jornadas_clean_s5["J_Entre_Vueltas_hs"] = (
+                (
+                    jornadas_clean_s5["Duracion_Jornada_hs"]
+                    - jornadas_clean_s5["J_CD_hs"]
+                    - jornadas_clean_s5["J_Ruta_hs"]
+                    - jornadas_clean_s5["J_Tiendas_hs"]
+                )
+                .clip(lower=0.0)
+                .round(2)
+            )
             jornadas_excl_s5 = jornadas_all[~jornadas_all["Jornada_Limpia"]].copy()
             jornadas_excl_s5["Motivo_Exclusion_Jornada"] = np.where(
                 ~jornadas_excl_s5["Todos_Viajes_OK"],
@@ -5995,13 +6221,11 @@ with tab5:
         # -------------------------------------------------------------------------
         @_ui_fragment
         def _render_s5_viajes_fragment():
-            st.markdown(
-                f"### 1. Duración y Evolución Temporal de Viajes OK ({'Base Estimada con CD Ajustable' if usar_estadia_cd_ajust else 'Base Solo Datos Reales'})"
-            )
+            st.markdown("### 1. Duración, Composición y Evolución Temporal de Viajes")
 
             v_dim_map = {
                 "Tipo de Viaje (1 / 2 / 3 / Rutas +3 tiendas)": "Tipo_Viaje",
-                "Rotación (1ª Vuelta vs. 2ª+ Vuelta)": "Rotacion_Vuelta",
+                "Rotación del Interno en el Día (Rot. 1 vs. Rot. 2+)": "Rotacion_Vuelta",
                 "Evolución por Mes": "Evol_Mes",
                 "Evolución por Semana": "Evol_Semana",
                 "Evolución por Fecha (Día)": "Evol_Dia",
@@ -6012,7 +6236,7 @@ with tab5:
             v_sub_map = {
                 "Sin sub-corte": None,
                 "Categoría (Cercana vs. Lejana)": "Categoria",
-                "Rotación (1ª Vuelta vs. 2ª+ Vuelta)": "Rotacion_Vuelta",
+                "Rotación del Interno en el Día (Rot. 1 vs. Rot. 2+)": "Rotacion_Vuelta",
                 "Tipo de Viaje": "Tipo_Viaje",
                 "Tipo de Vehículo (Nómina)": "Tipo_Vehiculo",
                 "Operación (CD)": "Operacion",
@@ -6081,9 +6305,9 @@ with tab5:
                 fixed_ord_v5 = (
                     ("1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas")
                     if v_dim_col == "Tipo_Viaje"
-                    else (("1ª Vuelta", "2ª+ Vuelta") if v_dim_col == "Rotacion_Vuelta" else None)
+                    else (("Rotación 1 (1 viaje/día)", "Rotación 2+ (2+ viajes/día)") if v_dim_col == "Rotacion_Vuelta" else None)
                 )
-                fixed_sub_v5 = ("1ª Vuelta", "2ª+ Vuelta") if v_sub_col == "Rotacion_Vuelta" else None
+                fixed_sub_v5 = ("Rotación 1 (1 viaje/día)", "Rotación 2+ (2+ viajes/día)") if v_sub_col == "Rotacion_Vuelta" else None
                 nice_v_dim = {
                     "Evol_Mes": "Mes",
                     "Evol_Semana": "Semana",
@@ -6123,6 +6347,106 @@ with tab5:
                         "% Represent.": st.column_config.NumberColumn("% Represent.", format="%.1f%%"),
                     },
                 )
+
+                # Composición de Fases del Viaje (Horas y % de cada etapa)
+                with st.expander("🧩 Composición del Viaje: Horas y % por Etapa (Estadía CD + Tiempo en Viaje + Estadía Tiendas)", expanded=True):
+                    comp_v_dim = st.radio(
+                        "Ver composición de fases del viaje por:",
+                        options=["Tipo de Viaje", "Operación (CD)", "Categoría (Cercana vs. Lejana)", "Tipo de Vehículo (Nómina)"],
+                        index=0,
+                        horizontal=True,
+                        key="s5_comp_v_dim",
+                    )
+                    cv_col = {
+                        "Tipo de Viaje": "Tipo_Viaje",
+                        "Operación (CD)": "Operacion",
+                        "Categoría (Cercana vs. Lejana)": "Categoria",
+                        "Tipo de Vehículo (Nómina)": "Tipo_Vehiculo",
+                    }[comp_v_dim]
+
+                    df_cv = viajes_ok_s5.copy()
+                    df_cv["_grp"] = "CD " + df_cv[cv_col].astype(str) if cv_col == "Operacion" else df_cv[cv_col].fillna("Sin dato").astype(str)
+                    cv_rows = []
+                    for kv, gv in df_cv.groupby("_grp"):
+                        m_cd = float(gv["Tiempo_CD_hs"].median())
+                        m_ru = float(gv["Tiempo_Ruta_hs"].median())
+                        m_ti = float(gv["Tiempo_Tiendas_hs"].median())
+                        s_tot = m_cd + m_ru + m_ti
+                        p_cd = round(m_cd / s_tot * 100, 1) if s_tot > 0 else 0.0
+                        p_ru = round(m_ru / s_tot * 100, 1) if s_tot > 0 else 0.0
+                        p_ti = round(100.0 - p_cd - p_ru, 1) if s_tot > 0 else 0.0
+                        cv_rows.append(
+                            {
+                                comp_v_dim: kv,
+                                "Viajes": int(len(gv)),
+                                "Estadía CD (hs)": round(m_cd, 2),
+                                "% CD": p_cd,
+                                "Tiempo en Viaje (hs)": round(m_ru, 2),
+                                "% Viaje": p_ru,
+                                "Estadía Tiendas (hs)": round(m_ti, 2),
+                                "% Tiendas": p_ti,
+                                "Suma Fases (hs)": round(s_tot, 2),
+                                "Mediana Viaje Total (hs)": round(float(gv["Duracion_Viaje_hs"].median()), 2),
+                            }
+                        )
+                    df_cv_res = pd.DataFrame(cv_rows)
+                    if not df_cv_res.empty:
+                        if cv_col == "Tipo_Viaje":
+                            ord_m = {"1 tienda": 0, "2 tiendas": 1, "3 tiendas": 2, "Rutas +3 tiendas": 3}
+                            df_cv_res["_o"] = df_cv_res[comp_v_dim].map(ord_m).fillna(99)
+                            df_cv_res = df_cv_res.sort_values("_o").drop(columns=["_o"]).reset_index(drop=True)
+                        elif cv_col == "Operacion":
+                            df_cv_res = df_cv_res.sort_values(comp_v_dim).reset_index(drop=True)
+
+                        fig_cv = go.Figure()
+                        fig_cv.add_trace(
+                            go.Bar(
+                                x=df_cv_res[comp_v_dim],
+                                y=df_cv_res["Estadía CD (hs)"],
+                                name="1. Estadía en CD",
+                                marker_color="#64748b",
+                                text=[f"{h:.1f}h ({p:.0f}%)" for h, p in zip(df_cv_res["Estadía CD (hs)"], df_cv_res["% CD"])],
+                                textposition="inside",
+                            )
+                        )
+                        fig_cv.add_trace(
+                            go.Bar(
+                                x=df_cv_res[comp_v_dim],
+                                y=df_cv_res["Tiempo en Viaje (hs)"],
+                                name="2. Tiempo en Viaje (Ruta)",
+                                marker_color="#1d4ed8",
+                                text=[f"{h:.1f}h ({p:.0f}%)" for h, p in zip(df_cv_res["Tiempo en Viaje (hs)"], df_cv_res["% Viaje"])],
+                                textposition="inside",
+                            )
+                        )
+                        fig_cv.add_trace(
+                            go.Bar(
+                                x=df_cv_res[comp_v_dim],
+                                y=df_cv_res["Estadía Tiendas (hs)"],
+                                name="3. Estadía en Tiendas",
+                                marker_color="#d97706",
+                                text=[f"{h:.1f}h ({p:.0f}%)" for h, p in zip(df_cv_res["Estadía Tiendas (hs)"], df_cv_res["% Tiendas"])],
+                                textposition="inside",
+                            )
+                        )
+                        fig_cv.update_layout(
+                            barmode="stack",
+                            height=330,
+                            margin=dict(l=20, r=20, t=28, b=20),
+                            yaxis_title="Horas (Mediana por Etapa)",
+                            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+                        )
+                        st.plotly_chart(fig_cv, use_container_width=True)
+                        st.dataframe(
+                            df_cv_res,
+                            use_container_width=True,
+                            hide_index=True,
+                            column_config={
+                                "% CD": st.column_config.NumberColumn("% CD", format="%.1f%%"),
+                                "% Viaje": st.column_config.NumberColumn("% Viaje", format="%.1f%%"),
+                                "% Tiendas": st.column_config.NumberColumn("% Tiendas", format="%.1f%%"),
+                            },
+                        )
             st.session_state["_s5_v_res"] = df_v_res
 
         _render_s5_viajes_fragment()
@@ -6131,137 +6455,11 @@ with tab5:
         st.divider()
 
         # -------------------------------------------------------------------------
-        # BLOQUE 1B: TIEMPOS EN VIAJE (CONDUCCIÓN EFECTIVA EN RUTA SIN ESTADÍAS)
-        # -------------------------------------------------------------------------
-        @_ui_fragment
-        def _render_s5_tiempo_ruta_fragment():
-            st.markdown("### 1B. Tiempos en Viaje (Conducción Efectiva en Ruta sin Estadías)")
-            st.caption(
-                "Aísla el **tiempo neto de traslado en ruta** (`Duración Total del Viaje - Estadía CD - Estadía Tiendas`), "
-                "eliminando la distorsión de las demoras de carga/descarga para medir exigencia real de manejo y distancias."
-            )
-
-            tr_ok = viajes_ok_s5[viajes_ok_s5["Tiempo_Ruta_hs"].fillna(0) > 0].copy() if not viajes_ok_s5.empty else pd.DataFrame()
-            if tr_ok.empty:
-                st.info("No hay registros limpios de tiempo en viaje para los filtros seleccionados.")
-                return
-
-            med_tr_hs = float(tr_ok["Tiempo_Ruta_hs"].median())
-            p25_tr_hs = float(np.percentile(tr_ok["Tiempo_Ruta_hs"], 25))
-            p75_tr_hs = float(np.percentile(tr_ok["Tiempo_Ruta_hs"], 75))
-            p90_tr_hs = float(np.percentile(tr_ok["Tiempo_Ruta_hs"], 90))
-            pct_ruta_del_viaje = float((tr_ok["Tiempo_Ruta_hs"] / tr_ok["Duracion_Viaje_hs"].replace(0, np.nan)).median() * 100)
-
-            rt1, rt2, rt3 = st.columns(3)
-            with rt1:
-                st.markdown(
-                    _kpi_card_html(
-                        "Mediana Tiempo en Viaje (Ruta)",
-                        f"{med_tr_hs:.2f} hs",
-                        f"P25: {p25_tr_hs:.2f} hs  |  P75: {p75_tr_hs:.2f} hs",
-                        "#1d4ed8",
-                        f"Percentil 90 (crítico): <b>{p90_tr_hs:.2f} hs</b>",
-                    ),
-                    unsafe_allow_html=True,
-                )
-            with rt2:
-                st.markdown(
-                    _kpi_card_html(
-                        "% Tiempo Manejo vs. Viaje Total",
-                        f"{pct_ruta_del_viaje:.1f}%",
-                        "Proporción mediana de conducción pura",
-                        "#16a34a",
-                        "El resto corresponde a estadía en CD y tiendas",
-                    ),
-                    unsafe_allow_html=True,
-                )
-            with rt3:
-                tot_v_eval = int(len(trips_eval_s5))
-                pct_m_tr = (len(tr_ok) / tot_v_eval * 100) if tot_v_eval > 0 else 0.0
-                st.markdown(
-                    _kpi_card_html(
-                        "Muestra Viajes con Ruta Limpia",
-                        f"{_fmt_int(len(tr_ok))}",
-                        f"{_fmt_pct(pct_m_tr)} de {_fmt_int(tot_v_eval)} viajes evaluados",
-                        "#0f172a",
-                        "Viajes con tiempo de conducción > 0 hs",
-                    ),
-                    unsafe_allow_html=True,
-                )
-
-            r_dim_map = {
-                "Tipo de Viaje (1 / 2 / 3 / Rutas +3 tiendas)": "Tipo_Viaje",
-                "Operación (CD)": "Operacion",
-                "Categoría (Cercana vs. Lejana)": "Categoria",
-                "Tipo de Vehículo (Nómina)": "Tipo_Vehiculo",
-                "Evolución por Semana": "Evol_Semana",
-                "Evolución por Mes": "Evol_Mes",
-            }
-            r_sub_map = {
-                "Categoría (Cercana vs. Lejana)": "Categoria",
-                "Sin sub-corte": None,
-                "Tipo de Viaje": "Tipo_Viaje",
-                "Operación (CD)": "Operacion",
-            }
-            rc1, rc2, rc3 = st.columns([1.25, 1.05, 0.7])
-            with rc1:
-                r_dim_lbl = st.selectbox("Agrupar tiempo en viaje por:", list(r_dim_map.keys()), index=0, key="s5_ruta_dim")
-            with rc2:
-                r_sub_lbl = st.selectbox("Sub-dividir cajas de tiempo en viaje por:", list(r_sub_map.keys()), index=0, key="s5_ruta_sub")
-            with rc3:
-                st.write("")
-                excl_out_s5r = st.checkbox("Excluir atípicos", value=False, key="s5_ruta_excl_out")
-
-            r_dim_col = r_dim_map[r_dim_lbl]
-            r_sub_col = r_sub_map[r_sub_lbl]
-            if r_sub_col == r_dim_col:
-                r_sub_col = None
-
-            def _prep_r_col(d_in: pd.DataFrame, col_m: str) -> pd.DataFrame:
-                d = d_in.copy()
-                if col_m == "Evol_Mes":
-                    d["_p_sort"] = d["Fecha_Reparto"].dt.to_period("M").dt.start_time
-                    d[col_m] = d["_p_sort"].dt.strftime("%Y-%m")
-                elif col_m == "Evol_Semana":
-                    d[col_m] = d["Semana_Label"]
-                elif col_m == "Operacion":
-                    d[col_m] = "CD " + d[col_m].astype(str)
-                else:
-                    d[col_m] = d[col_m].fillna("Sin dato").astype(str)
-                return d
-
-            df_rplot = _prep_r_col(tr_ok, r_dim_col)
-            if r_sub_col is not None:
-                df_rplot = _prep_r_col(df_rplot, r_sub_col)
-
-            fixed_ord_r = ("1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas") if r_dim_col == "Tipo_Viaje" else None
-            fig_ruta_box, _ = _build_grouped_boxplot_cached(
-                df_rplot,
-                None,
-                val_col="Tiempo_Ruta_hs",
-                dim_col=r_dim_col,
-                sub_col=r_sub_col,
-                unit_suffix="hs",
-                y_title="Tiempo en Viaje / Conducción (horas)",
-                use_tukey=bool(tukey_j),
-                fixed_dim_order=fixed_ord_r,
-                compute_summary_table=False,
-                exclude_outliers=bool(excl_out_s5r),
-            )
-            st.plotly_chart(fig_ruta_box, use_container_width=True)
-
-        _render_s5_tiempo_ruta_fragment()
-
-        st.divider()
-
-        # -------------------------------------------------------------------------
         # BLOQUE 2: ANALISIS DE JORNADAS DIARIAS (PREFIJADO: OPERACION CD x CANTIDAD DE VUELTAS)
         # -------------------------------------------------------------------------
         @_ui_fragment
         def _render_s5_jornadas_fragment():
-            st.markdown(
-                f"### 2. Análisis de Jornadas Diarias ({'Base Estimada con CD Ajustable' if usar_estadia_cd_ajust else 'Base Solo Datos Reales'})"
-            )
+            st.markdown("### 2. Duración, Composición y Evolución Temporal de Jornadas")
             st.caption(
                 "Cada jornada agrupa todos los viajes de un camión en un mismo día (**1 Vuelta** o **2+ Vueltas**), "
                 "incluyendo únicamente días donde **el 100% de sus viajes** quedaron limpios en el modo activo."
@@ -6438,6 +6636,120 @@ with tab5:
                         "% Represent.": st.column_config.NumberColumn("% Represent.", format="%.1f%%"),
                     },
                 )
+
+                # Composición de Fases de la Jornada (Horas y % de cada etapa del día)
+                with st.expander("🧩 Composición de la Jornada: Horas y % por Etapa (Estadía CD + Tiempo en Viaje + Estadía Tiendas + Entre Vueltas)", expanded=True):
+                    comp_j_dim = st.radio(
+                        "Ver composición de fases de la jornada por:",
+                        options=["Rotación (1 Vuelta vs. 2+ Vueltas)", "Operación (CD)", "Categoría (Cercana vs. Lejana)", "Tipo de Vehículo (Nómina)"],
+                        index=0,
+                        horizontal=True,
+                        key="s5_comp_j_dim",
+                    )
+                    cj_col = {
+                        "Rotación (1 Vuelta vs. 2+ Vueltas)": "Vueltas_Label",
+                        "Operación (CD)": "Operacion",
+                        "Categoría (Cercana vs. Lejana)": "Categoria_Jornada",
+                        "Tipo de Vehículo (Nómina)": "Tipo_Vehiculo",
+                    }[comp_j_dim]
+
+                    df_cj = df_jp_base.copy()
+                    df_cj["_grp"] = "CD " + df_cj[cj_col].astype(str) if cj_col == "Operacion" else df_cj[cj_col].fillna("Sin dato").astype(str)
+                    cj_rows = []
+                    for kj, gj in df_cj.groupby("_grp"):
+                        m_cd = float(gj["J_CD_hs"].median())
+                        m_ru = float(gj["J_Ruta_hs"].median())
+                        m_ti = float(gj["J_Tiendas_hs"].median())
+                        m_ev = float(gj["J_Entre_Vueltas_hs"].median())
+                        s_tot = m_cd + m_ru + m_ti + m_ev
+                        p_cd = round(m_cd / s_tot * 100, 1) if s_tot > 0 else 0.0
+                        p_ru = round(m_ru / s_tot * 100, 1) if s_tot > 0 else 0.0
+                        p_ti = round(m_ti / s_tot * 100, 1) if s_tot > 0 else 0.0
+                        p_ev = round(max(0.0, 100.0 - p_cd - p_ru - p_ti), 1) if s_tot > 0 else 0.0
+                        cj_rows.append(
+                            {
+                                comp_j_dim: kj,
+                                "Jornadas": int(len(gj)),
+                                "Estadía CD (hs)": round(m_cd, 2),
+                                "% CD": p_cd,
+                                "Tiempo en Viaje (hs)": round(m_ru, 2),
+                                "% Viaje": p_ru,
+                                "Estadía Tiendas (hs)": round(m_ti, 2),
+                                "% Tiendas": p_ti,
+                                "Entre Vueltas (hs)": round(m_ev, 2),
+                                "% Entre Vueltas": p_ev,
+                                "Mediana Jornada Total (hs)": round(float(gj["Duracion_Jornada_hs"].median()), 2),
+                            }
+                        )
+                    df_cj_res = pd.DataFrame(cj_rows)
+                    if not df_cj_res.empty:
+                        if cj_col == "Vueltas_Label":
+                            ord_vlt = {"1 Vuelta": 0, "2 Vueltas": 1, "3+ Vueltas": 2}
+                            df_cj_res["_o"] = df_cj_res[comp_j_dim].map(ord_vlt).fillna(99)
+                            df_cj_res = df_cj_res.sort_values("_o").drop(columns=["_o"]).reset_index(drop=True)
+                        elif cj_col == "Operacion":
+                            df_cj_res = df_cj_res.sort_values(comp_j_dim).reset_index(drop=True)
+
+                        fig_cj = go.Figure()
+                        fig_cj.add_trace(
+                            go.Bar(
+                                x=df_cj_res[comp_j_dim],
+                                y=df_cj_res["Estadía CD (hs)"],
+                                name="1. Estadía en CD",
+                                marker_color="#64748b",
+                                text=[f"{h:.1f}h ({p:.0f}%)" for h, p in zip(df_cj_res["Estadía CD (hs)"], df_cj_res["% CD"])],
+                                textposition="inside",
+                            )
+                        )
+                        fig_cj.add_trace(
+                            go.Bar(
+                                x=df_cj_res[comp_j_dim],
+                                y=df_cj_res["Tiempo en Viaje (hs)"],
+                                name="2. Tiempo en Viaje (Ruta)",
+                                marker_color="#1d4ed8",
+                                text=[f"{h:.1f}h ({p:.0f}%)" for h, p in zip(df_cj_res["Tiempo en Viaje (hs)"], df_cj_res["% Viaje"])],
+                                textposition="inside",
+                            )
+                        )
+                        fig_cj.add_trace(
+                            go.Bar(
+                                x=df_cj_res[comp_j_dim],
+                                y=df_cj_res["Estadía Tiendas (hs)"],
+                                name="3. Estadía en Tiendas",
+                                marker_color="#d97706",
+                                text=[f"{h:.1f}h ({p:.0f}%)" for h, p in zip(df_cj_res["Estadía Tiendas (hs)"], df_cj_res["% Tiendas"])],
+                                textposition="inside",
+                            )
+                        )
+                        fig_cj.add_trace(
+                            go.Bar(
+                                x=df_cj_res[comp_j_dim],
+                                y=df_cj_res["Entre Vueltas (hs)"],
+                                name="4. Retorno / Re-carga Entre Vueltas",
+                                marker_color="#7c3aed",
+                                text=[f"{h:.1f}h ({p:.0f}%)" if h > 0.05 else "" for h, p in zip(df_cj_res["Entre Vueltas (hs)"], df_cj_res["% Entre Vueltas"])],
+                                textposition="inside",
+                            )
+                        )
+                        fig_cj.update_layout(
+                            barmode="stack",
+                            height=340,
+                            margin=dict(l=20, r=20, t=28, b=20),
+                            yaxis_title="Horas (Mediana por Etapa)",
+                            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+                        )
+                        st.plotly_chart(fig_cj, use_container_width=True)
+                        st.dataframe(
+                            df_cj_res,
+                            use_container_width=True,
+                            hide_index=True,
+                            column_config={
+                                "% CD": st.column_config.NumberColumn("% CD", format="%.1f%%"),
+                                "% Viaje": st.column_config.NumberColumn("% Viaje", format="%.1f%%"),
+                                "% Tiendas": st.column_config.NumberColumn("% Tiendas", format="%.1f%%"),
+                                "% Entre Vueltas": st.column_config.NumberColumn("% Entre Vueltas", format="%.1f%%"),
+                            },
+                        )
             st.session_state["_s5_j_res"] = df_j_res
 
         _render_s5_jornadas_fragment()
@@ -7274,6 +7586,164 @@ with tab5:
 
 
         _render_s5_interno_fragment()
+
+        st.divider()
+
+        # -------------------------------------------------------------------------
+        # BLOQUE 4: CAMIÓN MODELO (HORIZONTE OPERATIVO REAL DE REFERENCIA)
+        # -------------------------------------------------------------------------
+        @_ui_fragment
+        def _render_s5_camion_modelo_fragment():
+            st.markdown("### 4. Camión Modelo (Horizonte Operativo de Referencia)")
+            st.caption(
+                "Construye el perfil de **Camión Modelo** a partir de la evidencia real de la propia flota: "
+                "muestra la **Operación Estándar (Mediana P50)** y el **Horizonte Objetivo (Cuartil de Mejor Desempeño P25 — Top 25% más ágil)** "
+                "para cada combinación de CD, Tipo de Camión y Esquema."
+            )
+
+            if viajes_ok_s5.empty or jornadas_clean_s5.empty:
+                st.info("No hay suficientes viajes y jornadas limpios para calcular el Camión Modelo.")
+                return
+
+            cm_c1, cm_c2, cm_c3 = st.columns([1.0, 1.1, 1.1])
+            cds_cm_opts = ["Todos (Consolidado)"] + sorted(viajes_ok_s5["Operacion"].dropna().astype(int).astype(str).unique().tolist())
+            tv_cm_opts = ["Todos"] + sorted(viajes_ok_s5["Tipo_Vehiculo"].dropna().astype(str).unique().tolist())
+
+            with cm_c1:
+                cd_cm_sel = st.selectbox("Operación (CD):", options=cds_cm_opts, index=0, key="s5_cm_cd")
+            with cm_c2:
+                tv_cm_sel = st.selectbox("Tipo de Camión:", options=tv_cm_opts, index=0, key="s5_cm_tv")
+            with cm_c3:
+                cat_cm_sel = st.selectbox("Categoría de Ruta:", options=["Todas", "Cercana", "Lejana"], index=1, key="s5_cm_cat")
+
+            v_cm = viajes_ok_s5.copy()
+            j_cm = jornadas_clean_s5.copy()
+            if cd_cm_sel != "Todos (Consolidado)":
+                v_cm = v_cm[v_cm["Operacion"].astype(int).astype(str) == str(cd_cm_sel)]
+                j_cm = j_cm[j_cm["Operacion"].astype(int).astype(str) == str(cd_cm_sel)]
+            if tv_cm_sel != "Todos":
+                v_cm = v_cm[v_cm["Tipo_Vehiculo"].fillna("Sin dato").astype(str) == tv_cm_sel]
+                j_cm = j_cm[j_cm["Tipo_Vehiculo"].fillna("Sin dato").astype(str) == tv_cm_sel]
+            if cat_cm_sel != "Todas":
+                v_cm = v_cm[v_cm["Categoria"].fillna("Sin dato").astype(str) == cat_cm_sel]
+                j_cm = j_cm[j_cm["Categoria_Jornada"].fillna("Sin dato").astype(str) == cat_cm_sel]
+
+            if v_cm.empty or j_cm.empty:
+                st.warning("No hay registros suficientes para la combinación elegida en el Camión Modelo.")
+                return
+
+            # Cálculo de parámetros del Camión Modelo
+            # 1. Estadía CD: Mediana (P50) y Cuartil Ágil (P25)
+            cd_p50_min = float(v_cm["Estadia_CD_Activa_min"].median())
+            cd_p25_min = float(np.percentile(v_cm["Estadia_CD_Activa_min"].dropna(), 25))
+
+            # 2. Estadía Tienda: Mediana (P50) y Cuartil Ágil (P25) por parada
+            st_cm_sub = dq_stores_filt[dq_stores_filt["Id Viaje"].isin(set(v_cm["Id Viaje"])) & dq_stores_filt["visita_efectiva"]].copy()
+            st_cm_sub = st_cm_sub[(st_cm_sub["Tiempo de Estadia"] >= 5) & (st_cm_sub["Tiempo de Estadia"] <= 360)]
+            est_st_p50_min = float(st_cm_sub["Tiempo de Estadia"].median()) if not st_cm_sub.empty else 45.0
+            est_st_p25_min = float(np.percentile(st_cm_sub["Tiempo de Estadia"], 25)) if not st_cm_sub.empty else 30.0
+
+            # 3. Velocidad comercial en ruta: Mediana (P50) y Cuartil Ágil (P75 en velocidad)
+            vel_cm_s = (v_cm["KMS_Total"] / v_cm["Tiempo_Ruta_hs"].replace(0, np.nan)).dropna()
+            vel_cm_s = vel_cm_s[(vel_cm_s >= 5) & (vel_cm_s <= 100)]
+            vel_p50 = float(vel_cm_s.median()) if not vel_cm_s.empty else 28.0
+            vel_p75 = float(np.percentile(vel_cm_s, 75)) if not vel_cm_s.empty else 35.0
+
+            # 4. Capacidad y rotación diaria
+            kms_dia_p50 = float(j_cm["KMS_Dia"].median())
+            tiendas_dia_p50 = float(j_cm["Tiendas_Dia"].median())
+            tiendas_dia_p75 = float(np.percentile(j_cm["Tiendas_Dia"], 75))
+            j_1v_cm = j_cm[j_cm["Vueltas_Label"] == "1 Vuelta"]
+            j_2v_cm = j_cm[j_cm["Vueltas_Label"] == "2 Vueltas"]
+            jor_1v_p50 = float(j_1v_cm["Duracion_Jornada_hs"].median()) if not j_1v_cm.empty else 0.0
+            jor_1v_p25 = float(np.percentile(j_1v_cm["Duracion_Jornada_hs"], 25)) if not j_1v_cm.empty else 0.0
+            jor_2v_p50 = float(j_2v_cm["Duracion_Jornada_hs"].median()) if not j_2v_cm.empty else 0.0
+            jor_2v_p25 = float(np.percentile(j_2v_cm["Duracion_Jornada_hs"], 25)) if not j_2v_cm.empty else 0.0
+            pct_doble_vuelta = float((j_cm["Viajes_Plan_Dia"] >= 2).mean() * 100)
+
+            cm1, cm2, cm3, cm4 = st.columns(4)
+            with cm1:
+                st.markdown(
+                    _kpi_card_html(
+                        "Carga en CD (Modelo)",
+                        f"{cd_p25_min:.0f} min",
+                        f"Estándar actual (P50): {cd_p50_min:.0f} min",
+                        "#16a34a",
+                        f"Ahorro potencial: <b>-{max(0.0, cd_p50_min - cd_p25_min):.0f} min/viaje</b>",
+                    ),
+                    unsafe_allow_html=True,
+                )
+            with cm2:
+                st.markdown(
+                    _kpi_card_html(
+                        "Descarga en Tienda (Modelo)",
+                        f"{est_st_p25_min:.0f} min",
+                        f"Estándar actual (P50): {est_st_p50_min:.0f} min",
+                        "#1d4ed8",
+                        f"Ahorro potencial: <b>-{max(0.0, est_st_p50_min - est_st_p25_min):.0f} min/tienda</b>",
+                    ),
+                    unsafe_allow_html=True,
+                )
+            with cm3:
+                st.markdown(
+                    _kpi_card_html(
+                        "Velocidad Comercial Ruta",
+                        f"{vel_p75:.1f} km/h",
+                        f"Estándar actual (P50): {vel_p50:.1f} km/h",
+                        "#0f172a",
+                        f"KMS/día típico: <b>{kms_dia_p50:.0f} km</b>",
+                    ),
+                    unsafe_allow_html=True,
+                )
+            with cm4:
+                st.markdown(
+                    _kpi_card_html(
+                        "Productividad Diaria Modelo",
+                        f"{tiendas_dia_p75:.0f} tiendas/día",
+                        f"Mediana actual: {tiendas_dia_p50:.0f} tiendas/día",
+                        "#d97706",
+                        f"2+ Vueltas: <b>{pct_doble_vuelta:.1f}%</b> | J.1V: <b>{jor_1v_p25:.1f}h</b> (P50: {jor_1v_p50:.1f}h)",
+                    ),
+                    unsafe_allow_html=True,
+                )
+
+            # Matriz Blueprint del Camión Modelo por Tipo de Viaje (Actual P50 vs Horizonte P25)
+            bp_rows = []
+            for tpv_m in ("1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas"):
+                sub_m = v_cm[v_cm["Tipo_Viaje"] == tpv_m]
+                if len(sub_m) < 3:
+                    continue
+                n_m = len(sub_m)
+                kms_m = float(sub_m["KMS_Total"].median())
+                cd_50 = float(sub_m["Tiempo_CD_hs"].median())
+                cd_25 = float(np.percentile(sub_m["Tiempo_CD_hs"], 25))
+                ru_50 = float(sub_m["Tiempo_Ruta_hs"].median())
+                ru_25 = float(np.percentile(sub_m["Tiempo_Ruta_hs"], 25))
+                ti_50 = float(sub_m["Tiempo_Tiendas_hs"].median())
+                ti_25 = float(np.percentile(sub_m["Tiempo_Tiendas_hs"], 25))
+                tot_50 = float(sub_m["Duracion_Viaje_hs"].median())
+                tot_25 = float(np.percentile(sub_m["Duracion_Viaje_hs"], 25))
+                ahorro_hs = round(max(0.0, tot_50 - tot_25), 2)
+                factible_2v = "✅ Alta (2 Vueltas)" if tot_25 <= 5.5 else ("⚠️ Posible c/ 1T" if tot_25 <= 7.0 else "🔒 1 Vuelta larga")
+
+                bp_rows.append(
+                    {
+                        "Esquema de Viaje": tpv_m,
+                        "Muestra": n_m,
+                        "KMS Típicos": round(kms_m, 0),
+                        "Estadía CD (P50 -> Modelo)": f"{cd_50:.2f}h -> {cd_25:.2f}h",
+                        "Tiempo Viaje (P50 -> Modelo)": f"{ru_50:.2f}h -> {ru_25:.2f}h",
+                        "Estadía Tiendas (P50 -> Modelo)": f"{ti_50:.2f}h -> {ti_25:.2f}h",
+                        "Viaje Actual (P50)": round(tot_50, 2),
+                        "Viaje Camión Modelo (P25)": round(tot_25, 2),
+                        "Ahorro por Viaje": f"-{ahorro_hs:.2f} hs",
+                        "Aptitud Doble Vuelta": factible_2v,
+                    }
+                )
+            if bp_rows:
+                st.dataframe(pd.DataFrame(bp_rows), use_container_width=True, hide_index=True)
+
+        _render_s5_camion_modelo_fragment()
 
         # Descarga Excel de Viajes y Jornadas (bajo demanda para ahorrar RAM)
         if st.button("⚙️ Preparar Excel de Viajes y Jornadas (.xlsx)", key="prep_xl_t5"):
