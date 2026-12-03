@@ -232,7 +232,7 @@ def _build_nomina_lookup(nomina_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 21):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 22):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -1473,7 +1473,71 @@ def _render_searchable_dataframe(
     placeholder: str = "",
     column_config: dict | None = None,
 ):
-    st.dataframe(df, use_container_width=True, hide_index=True, column_config=column_config)
+    if df is None or df.empty:
+        st.dataframe(df, use_container_width=True, hide_index=True, column_config=column_config)
+        return
+
+    # Fila única de filtros alineada 1:1 con cada columna de la tabla (escribí en la celda de la columna a filtrar)
+    filter_row = pd.DataFrame([{c: "" for c in df.columns}])
+    filter_col_cfg = {}
+    for c in df.columns:
+        filter_col_cfg[c] = st.column_config.TextColumn(
+            label=str(c),
+            help=f"Escribí para filtrar la columna '{c}' (ej. 501, 680, BALANCIN, >60, <=20)",
+            default="",
+        )
+
+    edited_filter = st.data_editor(
+        filter_row,
+        use_container_width=True,
+        hide_index=True,
+        num_rows="fixed",
+        height=76,
+        column_config=filter_col_cfg,
+        key=f"tbl_col_filter_{key}",
+    )
+
+    df_show = df
+    active_filters = {}
+    if edited_filter is not None and not edited_filter.empty:
+        row_vals = edited_filter.iloc[0].to_dict()
+        for col_name, raw_q in row_vals.items():
+            q_str = "" if raw_q is None else str(raw_q).strip()
+            if q_str and q_str.lower() != "none":
+                active_filters[col_name] = q_str
+
+    if active_filters:
+        mask = pd.Series(True, index=df.index)
+        for col_name, q_str in active_filters.items():
+            ser = df[col_name]
+            # Soporte de operadores numéricos (>60, >=20, <15, <=10) o coincidencia exacta/parcial
+            if q_str.startswith((">=", "<=", ">", "<")):
+                try:
+                    num_ser = pd.to_numeric(ser, errors="coerce")
+                    if q_str.startswith(">="):
+                        mask = mask & (num_ser >= float(q_str[2:].strip().replace(",", ".")))
+                    elif q_str.startswith("<="):
+                        mask = mask & (num_ser <= float(q_str[2:].strip().replace(",", ".")))
+                    elif q_str.startswith(">"):
+                        mask = mask & (num_ser > float(q_str[1:].strip().replace(",", ".")))
+                    elif q_str.startswith("<"):
+                        mask = mask & (num_ser < float(q_str[1:].strip().replace(",", ".")))
+                    continue
+                except ValueError:
+                    pass
+            # Para códigos numéricos enteros cortos (ej. CD=501 o Tienda=15) priorizar coincidencia exacta si el usuario escribe `=501`
+            if q_str.startswith("="):
+                exact_v = q_str[1:].strip().lower()
+                mask = mask & (ser.astype(str).str.strip().str.lower() == exact_v)
+            else:
+                mask = mask & ser.astype(str).str.contains(q_str, case=False, regex=False, na=False)
+        df_show = df[mask]
+        st.caption(
+            f"🔎 Filtros activos ({', '.join(f'{k}: {v}' for k, v in active_filters.items())}) — "
+            f"Mostrando **{len(df_show):,}** de **{len(df):,}** filas".replace(",", ".")
+        )
+
+    st.dataframe(df_show, use_container_width=True, hide_index=True, column_config=column_config)
 
 
 def build_audit_excel(df_gap, df_solo_tms, df_store_diff, df_dup, df_inv) -> bytes:
@@ -3929,8 +3993,7 @@ with tab2:
                 elif causa_puntual_sel != "Todas":
                     det_view = det_view[det_view["Causa Raíz"] == causa_puntual_sel]
 
-                st.caption(f"Mostrando **{len(det_view):,}** tiendas que coinciden con el filtro seleccionado.")
-                st.dataframe(det_view, use_container_width=True, hide_index=True)
+                _render_searchable_dataframe(det_view, key="t2_det_puntual")
 
         with gtab2:
             st.caption(
@@ -4095,11 +4158,11 @@ with tab2:
                     if causa_sel_cd == "Todas"
                     else cd_sin_dato_export[cd_sin_dato_export["Causa Sin Dato CD"] == causa_sel_cd]
                 )
-                st.dataframe(view_cd_det, use_container_width=True, hide_index=True)
+                _render_searchable_dataframe(view_cd_det, key="t2_cd_sin_dato")
 
         with gtab4:
             st.markdown("**A. Tiendas Sin Coordenadas en Maestro UNIGIS**")
-            st.dataframe(sin_coord_tbl, use_container_width=True, hide_index=True)
+            _render_searchable_dataframe(sin_coord_tbl, key="t2_sin_coord")
 
             st.markdown("**B. Resumen de Activación Tardía (>5 km del CD) y Error en Finalización por CD**")
             trips_int_df = (
