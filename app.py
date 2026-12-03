@@ -232,7 +232,7 @@ def _build_nomina_lookup(nomina_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 34):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 35):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -6370,10 +6370,23 @@ with tab5:
         med_dur_v_s5 = float(viajes_ok_s5["Duracion_Viaje_hs"].median()) if ok_v_act > 0 else 0.0
 
         ok_j_act = len(jornadas_clean_s5)
-        j_1v = jornadas_clean_s5[jornadas_clean_s5["Vueltas_Label"] == "1 Vuelta"] if ok_j_act > 0 else pd.DataFrame()
-        j_2v = jornadas_clean_s5[jornadas_clean_s5["Vueltas_Label"] == "2 Vueltas"] if ok_j_act > 0 else pd.DataFrame()
-        j_2mas_cnt = int((jornadas_clean_s5["Viajes_Plan_Dia"] >= 2).sum()) if ok_j_act > 0 else 0
-        pct_2mas = (j_2mas_cnt / ok_j_act * 100) if ok_j_act > 0 else 0.0
+        j_1v = jornadas_clean_s5[jornadas_clean_s5["Viajes_Plan_Dia"] == 1] if ok_j_act > 0 else pd.DataFrame()
+        j_2v = jornadas_clean_s5[jornadas_clean_s5["Viajes_Plan_Dia"] >= 2] if ok_j_act > 0 else pd.DataFrame()
+        j_1v_cnt = int(len(j_1v))
+        j_2v_cnt = int(len(j_2v))
+
+        # Universo apto para Rotación 2: jornadas Cercanas sin Rutas +3 tiendas (excluimos Lejanas y Rutas porque hacen 1 vuelta)
+        if ok_j_act > 0:
+            _m_apto_r2 = (jornadas_clean_s5["Categoria_Jornada"] == "Cercana") & (
+                ~jornadas_clean_s5["Detalle_Viajes_Dia"].fillna("").str.contains("Rutas", na=False)
+            )
+            j_apto_r2 = jornadas_clean_s5[_m_apto_r2]
+            j_apto_r2_2v = int((j_apto_r2["Viajes_Plan_Dia"] >= 2).sum())
+            pct_r2_apto = (j_apto_r2_2v / len(j_apto_r2) * 100) if len(j_apto_r2) > 0 else 0.0
+        else:
+            j_apto_r2 = pd.DataFrame()
+            j_apto_r2_2v = 0
+            pct_r2_apto = 0.0
 
         med_j_tot = float(jornadas_clean_s5["Duracion_Jornada_hs"].median()) if ok_j_act > 0 else 0.0
         med_j_1v = float(j_1v["Duracion_Jornada_hs"].median()) if len(j_1v) > 0 else 0.0
@@ -6407,11 +6420,11 @@ with tab5:
             modo_lbl_kpi = "Estimado" if usar_estadia_cd_ajust else "Real"
             st.markdown(
                 _kpi_card_html(
-                    f"Jornadas de 2+ Vueltas ({modo_lbl_kpi})",
-                    _fmt_int(j_2mas_cnt),
-                    f"{_fmt_pct(pct_2mas)} de {_fmt_int(ok_j_act)} jornadas limpias",
+                    f"Tasa Rotación 2 en Cercanas ({modo_lbl_kpi})",
+                    _fmt_pct(pct_r2_apto),
+                    f"Rotación 2: {_fmt_int(j_2v_cnt)} días  |  Rotación 1: {_fmt_int(j_1v_cnt)} días",
                     "#d97706",
-                    f"Re-carga entre vueltas: <b>{med_entre_v_min:.0f} min</b>",
+                    f"Base Cercanas sin rutas: <b>{_fmt_int(j_apto_r2_2v)} / {_fmt_int(len(j_apto_r2))}</b> jornadas",
                 ),
                 unsafe_allow_html=True,
             )
@@ -6420,9 +6433,9 @@ with tab5:
                 _kpi_card_html(
                     f"Mediana Horas Jornada ({modo_lbl_kpi})",
                     f"{med_j_tot:.1f} hs",
-                    f"1 Vuelta: {med_j_1v:.1f} hs  |  2 Vueltas: {med_j_2v:.1f} hs",
+                    f"Rotación 1: {med_j_1v:.1f} hs  |  Rotación 2: {med_j_2v:.1f} hs",
                     "#0f172a",
-                    f"Mediana duración viaje: <b>{med_dur_v_s5:.1f} hs</b>",
+                    f"Tiempo entre viajes (Rot. 2): <b>{med_entre_v_min:.0f} min</b> · Viaje: {med_dur_v_s5:.1f} hs",
                 ),
                 unsafe_allow_html=True,
             )
@@ -6444,7 +6457,7 @@ with tab5:
             st.caption(
                 f"**¿Por qué no llegamos al 100% de {_fmt_int(tot_v_s5)} viajes?** "
                 f"① **Activación Tarde (sin dato en el CD, pero con estadías OK en tiendas): {_fmt_int(_n_sin_cd)} ({_fmt_pct(_n_sin_cd / tot_v_s5 * 100 if tot_v_s5 else 0)})** "
-                f"— de los cuales **{_fmt_int(_n_recup)}** se recuperan al activar el Ajuste CD (y {_fmt_int(_n_no_recup)} quedan fuera por activación muy tardía) · "
+                f"— de los cuales **{_fmt_int(_n_recup)}** se recuperan al activar el Ajuste CD (y **{_fmt_int(_n_no_recup)}** quedan excluidos porque el viaje se activó ya avanzado en ruta, a >{max_dist_act_km:.0f} km del CD, perdiendo el primer tramo de conducción) · "
                 f"② **Falta estadía o anomalía en tienda (casos puntuales del viaje): {_fmt_int(_n_t_parc)} ({_fmt_pct(_n_t_parc / tot_v_s5 * 100 if tot_v_s5 else 0)})** · "
                 f"③ **Viajes ciegos (sin datos GPS de nada): {_fmt_int(_n_ciego)} ({_fmt_pct(_n_ciego / tot_v_s5 * 100 if tot_v_s5 else 0)})**."
             )
@@ -6801,16 +6814,17 @@ with tab5:
                     cat_j_sel = st.radio(
                         "Filtrar Categoría de Jornada:",
                         options=["Todas", "Cercana", "Lejana"],
-                        index=0,
+                        index=1,
                         horizontal=True,
                         key="s5_j_cat_radio",
                     )
                 with jr_c2:
                     vlt_j_filter_sel = st.radio(
-                        "Filtrar Cantidad de Vueltas:",
+                        "Filtrar Rotación de Jornada:",
                         options=["Todas", "1 Vuelta", "2 Vueltas", "3+ Vueltas"],
-                        index=0,
+                        index=2,
                         horizontal=True,
+                        format_func=lambda x: {"1 Vuelta": "Rotación 1", "2 Vueltas": "Rotación 2", "3+ Vueltas": "Rotación 3+"}.get(x, x),
                         key="s5_j_vlt_radio",
                     )
 
@@ -6970,7 +6984,7 @@ with tab5:
                 }.get(j_dim_col, j_dim_col)
 
                 # Composición de Fases de la Jornada (sincronizada con el diagrama de cajas de jornadas)
-                with st.expander("🧩 Composición de la Jornada: Horas y % por Etapa (Estadía CD + Tiempo en Viaje + Estadía Tiendas + Entre Vueltas)", expanded=True):
+                with st.expander("🧩 Composición de la Jornada: Horas y % por Etapa (Estadía CD + Tiempo en Viaje + Estadía Tiendas + Tiempo entre Viajes)", expanded=True):
                     st.caption(
                         "Sincronizado con los filtros y la agrupación del diagrama de cajas de jornadas superior. "
                         "Muestra **Jornadas Totales**, **Jornadas Limpias (%)** y la mediana de horas y % de participación de cada etapa del día."
@@ -7018,8 +7032,8 @@ with tab5:
                                     "% Tiempo Viaje": p_ru,
                                     "Estadía Tiendas (hs)": round(m_ti, 2),
                                     "% Tiempo Tiendas": p_ti,
-                                    "Entre Vueltas (hs)": round(m_ev, 2),
-                                    "% Entre Vueltas": p_ev,
+                                    "Tiempo entre Viajes (hs)": round(m_ev, 2),
+                                    "% Tiempo entre Viajes": p_ev,
                                     "Suma Fases (hs)": round(s_tot, 2),
                                     "Mediana Jornada Total (hs)": round(float(gj["Duracion_Jornada_hs"].median()), 2),
                                 }
@@ -7064,10 +7078,10 @@ with tab5:
                             fig_cj.add_trace(
                                 go.Bar(
                                     x=df_cj_res["_x_bar"],
-                                    y=df_cj_res["Entre Vueltas (hs)"],
-                                    name="4. Entre Vueltas (tope)",
+                                    y=df_cj_res["Tiempo entre Viajes (hs)"],
+                                    name="4. Tiempo entre Viajes (Retorno V1 + Espera CD)",
                                     marker_color="#7c3aed",
-                                    text=[f"{h:.1f}h ({p:.0f}%)" if h > 0.05 else "" for h, p in zip(df_cj_res["Entre Vueltas (hs)"], df_cj_res["% Entre Vueltas"])],
+                                    text=[f"{h:.1f}h ({p:.0f}%)" if h > 0.05 else "" for h, p in zip(df_cj_res["Tiempo entre Viajes (hs)"], df_cj_res["% Tiempo entre Viajes"])],
                                     textposition="inside",
                                 )
                             )
@@ -7111,7 +7125,7 @@ with tab5:
                                     "% Tiempo CD": st.column_config.NumberColumn("% Tiempo CD", format="%.1f%%"),
                                     "% Tiempo Viaje": st.column_config.NumberColumn("% Tiempo Viaje", format="%.1f%%"),
                                     "% Tiempo Tiendas": st.column_config.NumberColumn("% Tiempo Tiendas", format="%.1f%%"),
-                                    "% Entre Vueltas": st.column_config.NumberColumn("% Entre Vueltas", format="%.1f%%"),
+                                    "% Tiempo entre Viajes": st.column_config.NumberColumn("% Tiempo entre Viajes", format="%.1f%%"),
                                 },
                             )
                             df_j_res = df_cj_res[cols_cj_show].copy()
@@ -7274,7 +7288,7 @@ with tab5:
                         f"{jor_2v_p50:.1f} hs",
                         f"Objetivo (P25): {jor_2v_p25:.1f} hs  |  P75: {jor_2v_p75:.1f} hs",
                         "#d97706",
-                        f"Entre vueltas: <b>{entre_v_p50:.0f} min</b> (P25: {entre_v_p25:.0f} min)",
+                        f"Tiempo entre viajes: <b>{entre_v_p50:.0f} min</b> (P25: {entre_v_p25:.0f} min)",
                     ),
                     unsafe_allow_html=True,
                 )
@@ -7306,15 +7320,15 @@ with tab5:
                         "CD": str(int(op_m)),
                         "Esquema": tpv_m,
                         "Viajes": n_m,
-                        "KMS": round(kms_m, 0),
-                        "CD (P50→P25)": f"{cd_50:.2f}→{cd_25:.2f}h",
-                        "Ruta (P50→P25)": f"{ru_50:.2f}→{ru_25:.2f}h",
-                        "Tiendas (P50→P25)": f"{ti_50:.2f}→{ti_25:.2f}h",
-                        "Viaje P50": round(tot_50, 2),
-                        "Viaje Obj. P25": round(tot_25, 2),
-                        "Viaje P75": round(tot_75, 2),
-                        "Jornada 2V Obj.": f"{jor_obj_2v:.1f}h",
-                        "Meta 8-9h": viab_8h,
+                        "KMS": int(round(kms_m, 0)),
+                        "Estadia_CD": f"{cd_50:.2f}→{cd_25:.2f}h",
+                        "Tiempo_Viaje": f"{ru_50:.2f}→{ru_25:.2f}h",
+                        "Estadia_Tiendas": f"{ti_50:.2f}→{ti_25:.2f}h",
+                        "Total_P50": f"{tot_50:.2f}h",
+                        "Total_Obj": f"{tot_25:.2f}h",
+                        "Total_P75": f"{tot_75:.2f}h",
+                        "Jornada_2V": f"{jor_obj_2v:.1f}h",
+                        "Meta_8_9h": viab_8h,
                     }
                 )
             if bp_rows:
@@ -7322,20 +7336,46 @@ with tab5:
                 df_bp = pd.DataFrame(bp_rows)
                 df_bp["_o"] = df_bp["Esquema"].map(ord_tpv_cm).fillna(99)
                 df_bp = df_bp.sort_values(["CD", "_o"]).drop(columns=["_o"]).reset_index(drop=True)
-                st.dataframe(
-                    df_bp,
-                    use_container_width=True,
-                    hide_index=True,
-                    column_config={
-                        "CD": st.column_config.TextColumn("CD", width="small"),
-                        "Esquema": st.column_config.TextColumn("Esquema", width="small"),
-                        "Viajes": st.column_config.NumberColumn("Viajes", format="%d", width="small"),
-                        "KMS": st.column_config.NumberColumn("KMS", format="%d", width="small"),
-                        "Viaje P50": st.column_config.NumberColumn("Viaje P50", format="%.2fh", width="small"),
-                        "Viaje Obj. P25": st.column_config.NumberColumn("Viaje Obj.", format="%.2fh", width="small"),
-                        "Viaje P75": st.column_config.NumberColumn("Viaje P75", format="%.2fh", width="small"),
-                    },
-                )
+
+                # Tabla HTML compacta con encabezados en 2 líneas para que toda la matriz entre sin scroll horizontal
+                tbl_html = [
+                    '<div style="overflow-x:auto; border:1px solid #e2e8f0; border-radius:8px; margin-top:6px;">',
+                    '<table style="width:100%; border-collapse:collapse; font-size:13px; text-align:center;">',
+                    '<thead><tr style="background-color:#f8fafc; color:#334155; border-bottom:1px solid #cbd5e1; line-height:1.25;">',
+                    '<th style="padding:8px 6px;">CD</th>',
+                    '<th style="padding:8px 6px; text-align:left;">Esquema<br>Viaje</th>',
+                    '<th style="padding:8px 6px;">Viajes<br>Rot. 2</th>',
+                    '<th style="padding:8px 6px;">KMS<br>Viaje</th>',
+                    '<th style="padding:8px 6px;">Estadía CD<br><span style="font-weight:400; font-size:11.5px;">(P50→P25)</span></th>',
+                    '<th style="padding:8px 6px;">Tiempo Viaje<br><span style="font-weight:400; font-size:11.5px;">(P50→P25)</span></th>',
+                    '<th style="padding:8px 6px;">Estadía Tiendas<br><span style="font-weight:400; font-size:11.5px;">(P50→P25)</span></th>',
+                    '<th style="padding:8px 6px;">Total Viaje<br><span style="font-weight:400; font-size:11.5px;">(P50)</span></th>',
+                    '<th style="padding:8px 6px;">Viaje Obj.<br><span style="font-weight:400; font-size:11.5px;">(P25)</span></th>',
+                    '<th style="padding:8px 6px;">Total Viaje<br><span style="font-weight:400; font-size:11.5px;">(P75)</span></th>',
+                    '<th style="padding:8px 6px;">Jornada 2V<br><span style="font-weight:400; font-size:11.5px;">Obj. (P25)</span></th>',
+                    '<th style="padding:8px 6px;">Meta<br>8–9 hs</th>',
+                    '</tr></thead><tbody>',
+                ]
+                for idx_r, r_bp in df_bp.iterrows():
+                    bg_row = "#ffffff" if idx_r % 2 == 0 else "#f8fafc"
+                    tbl_html.append(
+                        f'<tr style="background-color:{bg_row}; border-bottom:1px solid #e2e8f0; color:#0f172a;">'
+                        f'<td style="padding:7px 6px; font-weight:600;">{r_bp["CD"]}</td>'
+                        f'<td style="padding:7px 6px; text-align:left;">{r_bp["Esquema"]}</td>'
+                        f'<td style="padding:7px 6px;">{r_bp["Viajes"]:,}</td>'
+                        f'<td style="padding:7px 6px;">{r_bp["KMS"]}</td>'
+                        f'<td style="padding:7px 6px;">{r_bp["Estadia_CD"]}</td>'
+                        f'<td style="padding:7px 6px;">{r_bp["Tiempo_Viaje"]}</td>'
+                        f'<td style="padding:7px 6px;">{r_bp["Estadia_Tiendas"]}</td>'
+                        f'<td style="padding:7px 6px; font-weight:600;">{r_bp["Total_P50"]}</td>'
+                        f'<td style="padding:7px 6px; font-weight:700; color:#1d4ed8;">{r_bp["Total_Obj"]}</td>'
+                        f'<td style="padding:7px 6px;">{r_bp["Total_P75"]}</td>'
+                        f'<td style="padding:7px 6px; font-weight:600;">{r_bp["Jornada_2V"]}</td>'
+                        f'<td style="padding:7px 6px;">{r_bp["Meta_8_9h"]}</td>'
+                        f'</tr>'
+                    )
+                tbl_html.append("</tbody></table></div>")
+                st.markdown("".join(tbl_html), unsafe_allow_html=True)
 
         _render_s5_camion_modelo_fragment()
 
