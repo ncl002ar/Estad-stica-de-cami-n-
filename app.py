@@ -232,7 +232,7 @@ def _build_nomina_lookup(nomina_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 26):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 28):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -5330,15 +5330,23 @@ with tab4:
             p75_d_tramo = float(np.percentile(tr_parcial_ok["KMS Parada_num"], 75)) if not tr_parcial_ok.empty else 0.0
             p90_d_tramo = float(np.percentile(tr_parcial_ok["KMS Parada_num"], 90)) if not tr_parcial_ok.empty else 0.0
 
+            tot_viajes_cat4 = int(len(dq_trips_cat4))
+            n_tv_clean = int(len(tv_clean))
+            pct_tv_rep = (n_tv_clean / tot_viajes_cat4 * 100) if tot_viajes_cat4 > 0 else 0.0
+
+            tot_tramos_cat4 = int(len(dq_stores_cat4))
+            n_tr_parcial = int(len(tr_parcial_ok))
+            pct_tr_rep = (n_tr_parcial / tot_tramos_cat4 * 100) if tot_tramos_cat4 > 0 else 0.0
+
             tk1, tk2, tk3, tk4 = st.columns(4)
             with tk1:
                 st.markdown(
                     _kpi_card_html(
                         "Tiempo en Viaje (Total Recorrido)",
                         f"{med_cond_hs:.2f} hs",
-                        f"P25: {p25_cond_hs:.2f} hs  |  P75: {p75_cond_hs:.2f} hs",
+                        f"P25: {p25_cond_hs:.2f} hs  |  P75: {p75_cond_hs:.2f} hs  |  P90: {p90_cond_hs:.2f} hs",
                         "#1d4ed8",
-                        f"P90: <b>{p90_cond_hs:.2f} hs</b> | Suma UNIGIS ({_fmt_int(len(tv_clean))} viajes)",
+                        f"Muestra: <b>{_fmt_int(n_tv_clean)} / {_fmt_int(tot_viajes_cat4)} viajes ({_fmt_pct(pct_tv_rep)})</b>",
                     ),
                     unsafe_allow_html=True,
                 )
@@ -5349,7 +5357,7 @@ with tab4:
                         f"{med_kms_v:.1f} km",
                         f"P25: {p25_kms_v:.0f} km  |  P75: {p75_kms_v:.0f} km  |  P90: {p90_kms_v:.0f} km",
                         "#16a34a",
-                        f"Acumulado muestra: <b>{_fmt_int(int(round(tot_kms_sum)))} km</b>",
+                        f"Muestra: <b>{_fmt_int(n_tv_clean)} / {_fmt_int(tot_viajes_cat4)} viajes ({_fmt_pct(pct_tv_rep)})</b> · {_fmt_int(int(round(tot_kms_sum)))} km tot.",
                     ),
                     unsafe_allow_html=True,
                 )
@@ -5358,9 +5366,9 @@ with tab4:
                     _kpi_card_html(
                         "Tiempo por Tramo (Parcial)",
                         f"{med_t_tramo:.0f} min",
-                        f"P25: {p25_t_tramo:.0f} min  |  P75: {p75_t_tramo:.0f} min",
+                        f"P25: {p25_t_tramo:.0f} min  |  P75: {p75_t_tramo:.0f} min  |  P90: {p90_t_tramo:.0f} min",
                         "#0f172a",
-                        f"P90: <b>{p90_t_tramo:.0f} min</b> | Entre paradas ({_fmt_int(len(tr_parcial_ok))} tramos)",
+                        f"Muestra: <b>{_fmt_int(n_tr_parcial)} / {_fmt_int(tot_tramos_cat4)} tramos ({_fmt_pct(pct_tr_rep)})</b>",
                     ),
                     unsafe_allow_html=True,
                 )
@@ -5369,12 +5377,27 @@ with tab4:
                     _kpi_card_html(
                         "Distancia por Tramo (Parcial)",
                         f"{med_d_tramo:.1f} km",
-                        f"P25: {p25_d_tramo:.1f} km  |  P75: {p75_d_tramo:.1f} km",
+                        f"P25: {p25_d_tramo:.1f} km  |  P75: {p75_d_tramo:.1f} km  |  P90: {p90_d_tramo:.1f} km",
                         "#7c3aed",
-                        f"P90: <b>{p90_d_tramo:.1f} km</b> | KMS Parada entre puntos",
+                        f"Muestra: <b>{_fmt_int(n_tr_parcial)} / {_fmt_int(tot_tramos_cat4)} tramos ({_fmt_pct(pct_tr_rep)})</b>",
                     ),
                     unsafe_allow_html=True,
                 )
+
+            ops_s4_box_disp = sorted(
+                list(
+                    set(tv_clean["Operacion"].dropna().astype(int).unique().tolist())
+                    | set(tr_parcial_ok["Operacion"].dropna().astype(int).unique().tolist())
+                )
+            )
+            cds_s4_box_sel = st.multiselect(
+                "Comparar almacenes (CDs) en este gráfico (por defecto todos los filtrados):",
+                options=ops_s4_box_disp,
+                default=ops_s4_box_disp,
+                format_func=lambda x: f"CD {x}",
+                placeholder="Seleccioná al menos un CD",
+                key="s4_tv_box_cds_sel",
+            )
 
             rc1, rc2, rc3, rc4 = st.columns([1.2, 1.15, 1.0, 0.7])
             with rc1:
@@ -5402,9 +5425,9 @@ with tab4:
             with rc3:
                 r_sub_map4 = {
                     "Categoría (Cercana vs. Lejana)": "Categoria",
+                    "Operación (CD)": "Operacion",
                     "Sin sub-corte": None,
                     "Tipo de Viaje": "Tipo_Viaje",
-                    "Operación (CD)": "Operacion",
                 }
                 r_sub_lbl4 = st.selectbox("Sub-dividir por color:", list(r_sub_map4.keys()), index=0 if cat_v_sel == "Todas" else 1, key="s4_ruta_sub")
             with rc4:
@@ -5418,6 +5441,10 @@ with tab4:
 
             is_parcial_m = "Parcial" in met_tv_lbl
             src_box_4 = tr_parcial_ok.copy() if is_parcial_m else tv_clean.copy()
+            if cds_s4_box_sel:
+                src_box_4 = src_box_4[src_box_4["Operacion"].isin(cds_s4_box_sel)].copy()
+            else:
+                src_box_4 = src_box_4.iloc[0:0].copy()
             if met_tv_lbl == "Tiempo en Viaje Total (horas)":
                 val_c4, unit_c4, y_tit_c4 = "Tiempo_Conduccion_hs", "hs", "Tiempo en Viaje Total UNIGIS (horas)"
             elif met_tv_lbl == "Kilómetros por Viaje Total (km)":
@@ -5696,6 +5723,15 @@ with tab4:
                     "Operación (CD)": "Operacion",
                     "Categoría (Cercana vs. Lejana)": "Categoria",
                 }
+                ops_s4_vbox_disp = sorted(tr_clean["Operacion"].dropna().astype(int).unique().tolist()) if not tr_clean.empty else []
+                cds_s4_vbox_sel = st.multiselect(
+                    "Comparar almacenes (CDs) en velocidades:",
+                    options=ops_s4_vbox_disp,
+                    default=ops_s4_vbox_disp,
+                    format_func=lambda x: f"CD {x}",
+                    placeholder="Seleccioná al menos un CD",
+                    key="s4_vbox_cds_sel",
+                )
                 v_bc1, v_bc2 = st.columns([2.2, 0.8])
                 with v_bc1:
                     vdim_lbl = st.selectbox(
@@ -5709,8 +5745,8 @@ with tab4:
                     excl_out_s4 = st.checkbox("Excluir atípicos", value=False, key="s4_excl_out_box")
                 vdim_col = vdim_map[vdim_lbl]
 
-                if not tr_clean.empty:
-                    df_vplot = tr_clean.copy()
+                if not tr_clean.empty and cds_s4_vbox_sel:
+                    df_vplot = tr_clean[tr_clean["Operacion"].isin(cds_s4_vbox_sel)].copy()
                     if vdim_col == "Evol_Dia":
                         sems_v4_disp = (
                             df_vplot[["Semana_Sort", "Semana_Label"]]
