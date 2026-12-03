@@ -232,7 +232,7 @@ def _build_nomina_lookup(nomina_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 16):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 17):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -812,12 +812,14 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
         [
             dq_trips["Tiendas_Plan_Viaje"] == 1,
             dq_trips["Tiendas_Plan_Viaje"] == 2,
-            dq_trips["Tiendas_Plan_Viaje"] >= 3,
+            dq_trips["Tiendas_Plan_Viaje"] == 3,
+            dq_trips["Tiendas_Plan_Viaje"] >= 4,
         ],
         [
-            "Directo (1 tienda)",
-            "Compartido (2 tiendas)",
-            "Rutas (3+ tiendas)",
+            "1 tienda",
+            "2 tiendas",
+            "3 tiendas",
+            "Rutas +3 tiendas",
         ],
         default="Sin tiendas",
     )
@@ -863,7 +865,7 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
         ]
     ].copy()
     dq_stores["Tiendas_Plan_Viaje"] = dq_stores["Id Viaje"].map(trip_type_lut["Tiendas_Plan_Viaje"]).fillna(1).astype(int)
-    dq_stores["Tipo_Viaje"] = dq_stores["Id Viaje"].map(trip_type_lut["Tipo_Viaje"]).fillna("Directo (1 tienda)")
+    dq_stores["Tipo_Viaje"] = dq_stores["Id Viaje"].map(trip_type_lut["Tipo_Viaje"]).fillna("1 tienda")
 
     dq_cd_orig = dq_trips[dq_trips["CD_Origen_OK"]].copy()
 
@@ -872,21 +874,27 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
     st_vis_def = dq_stores[dq_stores["visita_efectiva"]].copy()
     if not st_vis_def.empty:
         min_v_def = np.select(
-            [st_vis_def["Tipo_Viaje"] == "Directo (1 tienda)", st_vis_def["Tipo_Viaje"] == "Compartido (2 tiendas)"],
-            [15.0, 10.0],
+            [
+                st_vis_def["Tipo_Viaje"] == "1 tienda",
+                st_vis_def["Tipo_Viaje"] == "2 tiendas",
+                st_vis_def["Tipo_Viaje"] == "3 tiendas",
+            ],
+            [15.0, 10.0, 7.0],
             default=5.0,
         )
         is_lej_def = st_vis_def["Categoria"] == "Lejana"
         max_v_def = np.select(
             [
-                (st_vis_def["Tipo_Viaje"] == "Directo (1 tienda)") & (~is_lej_def),
-                (st_vis_def["Tipo_Viaje"] == "Directo (1 tienda)") & is_lej_def,
-                (st_vis_def["Tipo_Viaje"] == "Compartido (2 tiendas)") & (~is_lej_def),
-                (st_vis_def["Tipo_Viaje"] == "Compartido (2 tiendas)") & is_lej_def,
-                (st_vis_def["Tipo_Viaje"] == "Rutas (3+ tiendas)") & (~is_lej_def),
-                (st_vis_def["Tipo_Viaje"] == "Rutas (3+ tiendas)") & is_lej_def,
+                (st_vis_def["Tipo_Viaje"] == "1 tienda") & (~is_lej_def),
+                (st_vis_def["Tipo_Viaje"] == "1 tienda") & is_lej_def,
+                (st_vis_def["Tipo_Viaje"] == "2 tiendas") & (~is_lej_def),
+                (st_vis_def["Tipo_Viaje"] == "2 tiendas") & is_lej_def,
+                (st_vis_def["Tipo_Viaje"] == "3 tiendas") & (~is_lej_def),
+                (st_vis_def["Tipo_Viaje"] == "3 tiendas") & is_lej_def,
+                (st_vis_def["Tipo_Viaje"] == "Rutas +3 tiendas") & (~is_lej_def),
+                (st_vis_def["Tipo_Viaje"] == "Rutas +3 tiendas") & is_lej_def,
             ],
-            [240.0, 360.0, 180.0, 300.0, 150.0, 240.0],
+            [240.0, 360.0, 180.0, 300.0, 165.0, 270.0, 150.0, 240.0],
             default=240.0,
         )
         b_def = st_vis_def["Total Bultos_num"].fillna(0)
@@ -1006,13 +1014,14 @@ def _add_clean_box_traces(
     group_name: str = "",
     show_legend: bool = False,
 ):
-    """Dibuja cajas limpias con 1 sola tarjeta en español (Bigote Máximo, Q3, Media, Mediana, Q1, Bigote Mínimo)
-    al apoyar el mouse en cualquier parte de la caja (tanto simple como agrupada por color)."""
-    def _build_card(hi_w: float, q3_v: float, mean_v: float, med_v: float, q1_v: float, lo_w: float, n_cnt: int) -> str:
+    """Dibuja cajas limpias con 1 sola tarjeta en español (Bigote Máximo, P90, Q3, Media, Mediana, Q1, Bigote Mínimo)
+    y marcador rombo rojo para P90 al apoyar el mouse en cualquier parte de la caja."""
+    def _build_card(hi_w: float, p90_v: float, q3_v: float, mean_v: float, med_v: float, q1_v: float, lo_w: float, n_cnt: int) -> str:
         header = f"<b>{group_name}</b> (n={n_cnt:,})<br>" if (show_legend and group_name) else f"<b>Muestra: n={n_cnt:,}</b><br>"
         return (
             f"{header}"
             f"Bigote Máximo: <b>{hi_w:.1f} {unit_suffix}</b><br>"
+            f"Percentil 90 (P90): <b>{p90_v:.1f} {unit_suffix}</b><br>"
             f"Q3 (75%): <b>{q3_v:.1f} {unit_suffix}</b><br>"
             f"Media: <b>{mean_v:.1f} {unit_suffix}</b><br>"
             f"Mediana (50%): <b>{med_v:.1f} {unit_suffix}</b><br>"
@@ -1021,12 +1030,12 @@ def _add_clean_box_traces(
         )
 
     if show_legend and group_name:
-        x_valid, lf_l, q1_l, med_l, q3_l, uf_l, mean_l, spans_l, cards_l = [], [], [], [], [], [], [], [], []
+        x_valid, lf_l, q1_l, med_l, q3_l, uf_l, mean_l, p90_l, spans_l, cards_l = [], [], [], [], [], [], [], [], [], []
         for x_lbl, vals in zip(x_labels, series_list):
             s = vals.dropna()
             if len(s) == 0:
                 continue
-            q1_v, med_v, q3_v = np.percentile(s, [25, 50, 75])
+            q1_v, med_v, q3_v, p90_v = np.percentile(s, [25, 50, 75, 90])
             mean_v = float(s.mean())
             if use_tukey:
                 iqr = q3_v - q1_v
@@ -1042,8 +1051,9 @@ def _add_clean_box_traces(
             q3_l.append(round(q3_v, 1))
             uf_l.append(round(hi_w, 1))
             mean_l.append(round(mean_v, 1))
-            spans_l.append(max(0.2, round(hi_w - lo_w, 1)))
-            cards_l.append(_build_card(hi_w, q3_v, mean_v, med_v, q1_v, lo_w, len(s)))
+            p90_l.append(round(p90_v, 1))
+            spans_l.append(max(0.2, round(max(hi_w, p90_v) - lo_w, 1)))
+            cards_l.append(_build_card(hi_w, p90_v, q3_v, mean_v, med_v, q1_v, lo_w, len(s)))
 
         if not x_valid:
             return
@@ -1066,7 +1076,6 @@ def _add_clean_box_traces(
                 hoverinfo="skip",
             )
         )
-        # Barra transparente alineada 1:1 con cada caja agrupada para desplegar tarjeta 100% en español
         fig.add_trace(
             go.Bar(
                 x=x_valid,
@@ -1083,12 +1092,13 @@ def _add_clean_box_traces(
         )
         return
 
-    # Caso sin sub-corte (1 caja por posición X, cada una con su color)
+    # Caso sin sub-corte (1 caja por posición X, cada una con su color + marcador P90)
+    p90_x, p90_y = [], []
     for idx_b, (x_lbl, vals) in enumerate(zip(x_labels, series_list)):
         s = vals.dropna()
         if len(s) == 0:
             continue
-        q1_v, med_v, q3_v = np.percentile(s, [25, 50, 75])
+        q1_v, med_v, q3_v, p90_v = np.percentile(s, [25, 50, 75, 90])
         mean_v = float(s.mean())
         if use_tukey:
             iqr = q3_v - q1_v
@@ -1099,7 +1109,9 @@ def _add_clean_box_traces(
             hi_w = float(s.max())
 
         col_hex = colors[idx_b % len(colors)]
-        card_txt = _build_card(hi_w, q3_v, mean_v, med_v, q1_v, lo_w, len(s))
+        card_txt = _build_card(hi_w, p90_v, q3_v, mean_v, med_v, q1_v, lo_w, len(s))
+        p90_x.append(x_lbl)
+        p90_y.append(round(p90_v, 1))
         fig.add_trace(
             go.Box(
                 x=[x_lbl],
@@ -1120,7 +1132,7 @@ def _add_clean_box_traces(
         fig.add_trace(
             go.Bar(
                 x=[x_lbl],
-                y=[max(0.2, round(hi_w - lo_w, 1))],
+                y=[max(0.2, round(max(hi_w, p90_v) - lo_w, 1))],
                 base=[round(lo_w, 1)],
                 width=0.52,
                 name="",
@@ -1128,6 +1140,18 @@ def _add_clean_box_traces(
                 marker=dict(color="rgba(0,0,0,0)", line=dict(width=0)),
                 customdata=[card_txt],
                 hovertemplate="%{customdata}<extra></extra>",
+            )
+        )
+    if p90_x:
+        fig.add_trace(
+            go.Scatter(
+                x=p90_x,
+                y=p90_y,
+                mode="markers",
+                name="P90 (Percentil 90)",
+                showlegend=True,
+                marker=dict(symbol="diamond", size=8, color="#dc2626", line=dict(width=1, color="#ffffff")),
+                hoverinfo="skip",
             )
         )
 
@@ -1193,10 +1217,16 @@ def _build_grouped_boxplot_cached(
             use_tukey=use_tukey,
             show_legend=False,
         )
-        fig.update_layout(barmode="overlay", showlegend=False)
+        fig.update_layout(barmode="overlay", showlegend=True)
     else:
         if fixed_sub_order is not None:
             sub_vals = [s for s in fixed_sub_order if s in df_clean[sub_col].unique()]
+        elif sub_col == "Tipo_Viaje":
+            sub_vals = [s for s in ("1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas") if s in df_clean[sub_col].unique()]
+        elif sub_col == "Vueltas_Label":
+            sub_vals = [s for s in ("1 Vuelta", "2 Vueltas", "3+ Vueltas") if s in df_clean[sub_col].unique()]
+        elif sub_col == "Rotacion_Vuelta":
+            sub_vals = [s for s in ("1ª Vuelta", "2ª+ Vuelta") if s in df_clean[sub_col].unique()]
         else:
             sub_vals = sorted(df_clean[sub_col].unique().tolist())
         for idx_s, sv in enumerate(sub_vals):
@@ -1439,28 +1469,33 @@ def _clean_estadias_cached(
 
     min_est_vec_s3 = np.select(
         [
-            st_all_vis["Tipo_Viaje"] == "Directo (1 tienda)",
-            st_all_vis["Tipo_Viaje"] == "Compartido (2 tiendas)",
+            st_all_vis["Tipo_Viaje"] == "1 tienda",
+            st_all_vis["Tipo_Viaje"] == "2 tiendas",
+            st_all_vis["Tipo_Viaje"] == "3 tiendas",
         ],
-        [float(min_est_directo), float(min_est_comp)],
+        [float(min_est_directo), float(min_est_comp), round((float(min_est_comp) + float(min_est_rutas)) / 2.0, 1)],
         default=float(min_est_rutas),
     )
 
     is_lej_s3 = st_all_vis["Categoria"] == "Lejana"
     max_est_vec_s3 = np.select(
         [
-            (st_all_vis["Tipo_Viaje"] == "Directo (1 tienda)") & (~is_lej_s3),
-            (st_all_vis["Tipo_Viaje"] == "Directo (1 tienda)") & is_lej_s3,
-            (st_all_vis["Tipo_Viaje"] == "Compartido (2 tiendas)") & (~is_lej_s3),
-            (st_all_vis["Tipo_Viaje"] == "Compartido (2 tiendas)") & is_lej_s3,
-            (st_all_vis["Tipo_Viaje"] == "Rutas (3+ tiendas)") & (~is_lej_s3),
-            (st_all_vis["Tipo_Viaje"] == "Rutas (3+ tiendas)") & is_lej_s3,
+            (st_all_vis["Tipo_Viaje"] == "1 tienda") & (~is_lej_s3),
+            (st_all_vis["Tipo_Viaje"] == "1 tienda") & is_lej_s3,
+            (st_all_vis["Tipo_Viaje"] == "2 tiendas") & (~is_lej_s3),
+            (st_all_vis["Tipo_Viaje"] == "2 tiendas") & is_lej_s3,
+            (st_all_vis["Tipo_Viaje"] == "3 tiendas") & (~is_lej_s3),
+            (st_all_vis["Tipo_Viaje"] == "3 tiendas") & is_lej_s3,
+            (st_all_vis["Tipo_Viaje"] == "Rutas +3 tiendas") & (~is_lej_s3),
+            (st_all_vis["Tipo_Viaje"] == "Rutas +3 tiendas") & is_lej_s3,
         ],
         [
             float(max_est_cerc),
             float(max_est_lej),
             round(float(max_est_cerc) * 0.75, 0),
             round(float(max_est_lej) * 0.8333, 0),
+            round(float(max_est_cerc) * 0.6875, 0),
+            round(float(max_est_lej) * 0.75, 0),
             round(float(max_est_cerc) * 0.625, 0),
             round(float(max_est_lej) * 0.6667, 0),
         ],
@@ -2024,7 +2059,7 @@ def _eval_viajes_jornadas_s5_cached(
             return pd.DataFrame()
         df_f2 = df_fleet.copy()
         df_f2["_seg_corto"] = (
-            df_f2["Tipo_Viaje"].astype(str).str.split(" ").str[0]
+            df_f2["Tipo_Viaje"].astype(str).replace({"1 tienda": "1T", "2 tiendas": "2T", "3 tiendas": "3T", "Rutas +3 tiendas": "Rutas+3"})
             + " "
             + df_f2["Categoria"].astype(str)
         )
@@ -4029,7 +4064,7 @@ with tab3:
                 sc1, sc2, sc3, sc4 = st.columns(4)
                 with sc1:
                     min_est_directo = st.number_input(
-                        "Piso mín. Directo (1 tienda):",
+                        "Piso mín. 1 tienda:",
                         min_value=5,
                         max_value=60,
                         value=15,
@@ -4038,7 +4073,7 @@ with tab3:
                         key="s3_min_dir",
                     )
                     min_est_comp = st.number_input(
-                        "Piso mín. Compartido (2 tiendas):",
+                        "Piso mín. 2 tiendas:",
                         min_value=5,
                         max_value=45,
                         value=10,
@@ -4048,7 +4083,7 @@ with tab3:
                     )
                 with sc2:
                     min_est_rutas = st.number_input(
-                        "Piso mín. Rutas (3+ tiendas):",
+                        "Piso mín. Rutas +3 tiendas:",
                         min_value=1,
                         max_value=30,
                         value=5,
@@ -4059,7 +4094,7 @@ with tab3:
                     min_min100b_phys = 0.0
                 with sc3:
                     max_est_cerc = st.number_input(
-                        "Techo máx. Directo Cercana (min):",
+                        "Techo máx. 1 tienda Cercana (min):",
                         min_value=120,
                         max_value=720,
                         value=240,
@@ -4068,7 +4103,7 @@ with tab3:
                         key="s3_max_cerc",
                     )
                     max_est_lej = st.number_input(
-                        "Techo máx. Directo Lejana (min):",
+                        "Techo máx. 1 tienda Lejana (min):",
                         min_value=180,
                         max_value=960,
                         value=360,
@@ -4233,7 +4268,7 @@ with tab3:
             st.markdown("### 1. Distribución y Evolución Temporal de Estadías (Diagrama de Cajas)")
 
             dim_map_s3 = {
-                "Tipo de Viaje (Directo / Compartido / Rutas)": "Tipo_Viaje",
+                "Tipo de Viaje (1 / 2 / 3 / Rutas +3 tiendas)": "Tipo_Viaje",
                 "Tienda (Evolución Temporal de Tienda puntual)": "Tienda_Puntual",
                 "Evolución por Mes": "Evol_Mes",
                 "Evolución por Semana": "Evol_Semana",
@@ -4397,7 +4432,7 @@ with tab3:
 
             fixed_ord_s3 = None
             if active_dim == "Tipo_Viaje":
-                fixed_ord_s3 = ("Directo (1 tienda)", "Compartido (2 tiendas)", "Rutas (3+ tiendas)")
+                fixed_ord_s3 = ("1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas")
             elif active_dim == "Orden_Parada_Grupo":
                 fixed_ord_s3 = ("1ª Tienda", "2ª Tienda", "3ª Tienda", "4ª+ Tienda")
 
@@ -4444,19 +4479,34 @@ with tab3:
                         "Desglose operativo sobre las tiendas limpias con sensor de puerta válido (timestamps de puerta convertidos automáticamente de **UTC a hora Argentina UTC-3** "
                         "y filtrando aperturas de prueba `< 2 min`)."
                     )
-                    dp_dim_map = {
-                        "Operación (CD)": "Operacion",
-                        "Tipo de Viaje (Directo / Compartido / Rutas)": "Tipo_Viaje",
-                        "Categoría (Cercana vs. Lejana)": "Categoria",
-                        "Tipo de Vehículo (Nómina)": "Tipo_Vehiculo",
-                    }
-                    dp_dim_lbl = st.selectbox(
-                        "Agrupar fases de puerta por:",
-                        options=list(dp_dim_map.keys()),
-                        index=0,
-                        key="s3_door_dim_sel",
-                    )
+                    dp_c1, dp_c2 = st.columns([1.2, 1.3])
+                    with dp_c1:
+                        dp_dim_map = {
+                            "Operación (CD)": "Operacion",
+                            "Tipo de Viaje (1 / 2 / 3 / Rutas +3 tiendas)": "Tipo_Viaje",
+                            "Categoría (Cercana vs. Lejana)": "Categoria",
+                            "Tipo de Vehículo (Nómina)": "Tipo_Vehiculo",
+                        }
+                        dp_dim_lbl = st.selectbox(
+                            "Agrupar fases de puerta por:",
+                            options=list(dp_dim_map.keys()),
+                            index=0,
+                            key="s3_door_dim_sel",
+                        )
+                    with dp_c2:
+                        fase_box_map = {
+                            "2. Descarga Efectiva (Apertura -> Cierre puerta)": "Fase2_Descarga_min",
+                            "1. Espera / Recepción (Llegada -> Apertura puerta)": "Fase1_Espera_min",
+                            "3. Cierre y Egreso (Cierre puerta -> Salida tienda)": "Fase3_Egreso_min",
+                        }
+                        fase_box_lbl = st.selectbox(
+                            "Diagrama de cajas — Seleccioná la fase a analizar:",
+                            options=list(fase_box_map.keys()),
+                            index=0,
+                            key="s3_door_fase_box_sel",
+                        )
                     dp_col = dp_dim_map[dp_dim_lbl]
+                    fase_box_col = fase_box_map[fase_box_lbl]
 
                     df_d_grp = st_door_ok.copy()
                     df_d_tot_grp = st_clean_s3.copy()
@@ -4466,6 +4516,22 @@ with tab3:
                     else:
                         df_d_grp[dp_col] = df_d_grp[dp_col].fillna("Sin dato").astype(str)
                         df_d_tot_grp[dp_col] = df_d_tot_grp[dp_col].fillna("Sin dato").astype(str)
+
+                    fixed_ord_dp = ("1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas") if dp_col == "Tipo_Viaje" else None
+                    fig_door_box, _ = _build_grouped_boxplot_cached(
+                        df_d_grp,
+                        None,
+                        val_col=fase_box_col,
+                        dim_col=dp_col,
+                        sub_col=None,
+                        unit_suffix="min",
+                        y_title=f"{fase_box_lbl.split(' (')[0]} (min)",
+                        use_tukey=bool(bigotes_tukey_s3),
+                        chart_title=f"Distribución por {dp_dim_lbl} — {fase_box_lbl}",
+                        fixed_dim_order=fixed_ord_dp,
+                        compute_summary_table=False,
+                    )
+                    st.plotly_chart(fig_door_box, use_container_width=True)
 
                     tot_clean_by_grp = df_d_tot_grp.groupby(dp_col).size().to_dict()
                     door_rows = []
@@ -4594,7 +4660,7 @@ with tab3:
             with rk_c3:
                 filtro_tv_rk = st.selectbox(
                     "Filtrar por Tipo de Viaje:",
-                    options=["Todos", "Directo (1 tienda)", "Compartido (2 tiendas)", "Rutas (3+ tiendas)"],
+                    options=["Todos", "1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas"],
                     index=0,
                     key="s3_tv_rk",
                 )
@@ -5847,7 +5913,7 @@ with tab5:
             )
 
             v_dim_map = {
-                "Tipo de Viaje (Directo / Compartido / Rutas)": "Tipo_Viaje",
+                "Tipo de Viaje (1 / 2 / 3 / Rutas +3 tiendas)": "Tipo_Viaje",
                 "Rotación (1ª Vuelta vs. 2ª+ Vuelta)": "Rotacion_Vuelta",
                 "Evolución por Mes": "Evol_Mes",
                 "Evolución por Semana": "Evol_Semana",
@@ -5923,7 +5989,7 @@ with tab5:
                     df_vt_s5 = _prep_v_dim(df_vt_s5, v_sub_col)
 
                 fixed_ord_v5 = (
-                    ("Directo (1 tienda)", "Compartido (2 tiendas)", "Rutas (3+ tiendas)")
+                    ("1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas")
                     if v_dim_col == "Tipo_Viaje"
                     else (("1ª Vuelta", "2ª+ Vuelta") if v_dim_col == "Rotacion_Vuelta" else None)
                 )
@@ -5970,6 +6036,126 @@ with tab5:
 
         _render_s5_viajes_fragment()
         df_v_res = st.session_state.get("_s5_v_res", pd.DataFrame())
+
+        st.divider()
+
+        # -------------------------------------------------------------------------
+        # BLOQUE 1B: TIEMPOS EN VIAJE (CONDUCCIÓN EFECTIVA EN RUTA SIN ESTADÍAS)
+        # -------------------------------------------------------------------------
+        @_ui_fragment
+        def _render_s5_tiempo_ruta_fragment():
+            st.markdown("### 1B. Tiempos en Viaje (Conducción Efectiva en Ruta sin Estadías)")
+            st.caption(
+                "Aísla el **tiempo neto de traslado en ruta** (`Duración Total del Viaje - Estadía CD - Estadía Tiendas`), "
+                "eliminando la distorsión de las demoras de carga/descarga para medir exigencia real de manejo y distancias."
+            )
+
+            tr_ok = viajes_ok_s5[viajes_ok_s5["Tiempo_Ruta_hs"].fillna(0) > 0].copy() if not viajes_ok_s5.empty else pd.DataFrame()
+            if tr_ok.empty:
+                st.info("No hay registros limpios de tiempo en viaje para los filtros seleccionados.")
+                return
+
+            med_tr_hs = float(tr_ok["Tiempo_Ruta_hs"].median())
+            p25_tr_hs = float(np.percentile(tr_ok["Tiempo_Ruta_hs"], 25))
+            p75_tr_hs = float(np.percentile(tr_ok["Tiempo_Ruta_hs"], 75))
+            p90_tr_hs = float(np.percentile(tr_ok["Tiempo_Ruta_hs"], 90))
+            pct_ruta_del_viaje = float((tr_ok["Tiempo_Ruta_hs"] / tr_ok["Duracion_Viaje_hs"].replace(0, np.nan)).median() * 100)
+
+            rt1, rt2, rt3 = st.columns(3)
+            with rt1:
+                st.markdown(
+                    _kpi_card_html(
+                        "Mediana Tiempo en Viaje (Ruta)",
+                        f"{med_tr_hs:.2f} hs",
+                        f"P25: {p25_tr_hs:.2f} hs  |  P75: {p75_tr_hs:.2f} hs",
+                        "#1d4ed8",
+                        f"Percentil 90 (crítico): <b>{p90_tr_hs:.2f} hs</b>",
+                    ),
+                    unsafe_allow_html=True,
+                )
+            with rt2:
+                st.markdown(
+                    _kpi_card_html(
+                        "% Tiempo Manejo vs. Viaje Total",
+                        f"{pct_ruta_del_viaje:.1f}%",
+                        "Proporción mediana de conducción pura",
+                        "#16a34a",
+                        "El resto corresponde a estadía en CD y tiendas",
+                    ),
+                    unsafe_allow_html=True,
+                )
+            with rt3:
+                tot_v_eval = int(len(trips_eval_s5))
+                pct_m_tr = (len(tr_ok) / tot_v_eval * 100) if tot_v_eval > 0 else 0.0
+                st.markdown(
+                    _kpi_card_html(
+                        "Muestra Viajes con Ruta Limpia",
+                        f"{_fmt_int(len(tr_ok))}",
+                        f"{_fmt_pct(pct_m_tr)} de {_fmt_int(tot_v_eval)} viajes evaluados",
+                        "#0f172a",
+                        "Viajes con tiempo de conducción > 0 hs",
+                    ),
+                    unsafe_allow_html=True,
+                )
+
+            rc1, rc2 = st.columns([1.3, 1.2])
+            r_dim_map = {
+                "Tipo de Viaje (1 / 2 / 3 / Rutas +3 tiendas)": "Tipo_Viaje",
+                "Operación (CD)": "Operacion",
+                "Categoría (Cercana vs. Lejana)": "Categoria",
+                "Tipo de Vehículo (Nómina)": "Tipo_Vehiculo",
+                "Evolución por Semana": "Evol_Semana",
+                "Evolución por Mes": "Evol_Mes",
+            }
+            r_sub_map = {
+                "Categoría (Cercana vs. Lejana)": "Categoria",
+                "Sin sub-corte": None,
+                "Tipo de Viaje": "Tipo_Viaje",
+                "Operación (CD)": "Operacion",
+            }
+            with rc1:
+                r_dim_lbl = st.selectbox("Agrupar tiempo en viaje por:", list(r_dim_map.keys()), index=0, key="s5_ruta_dim")
+            with rc2:
+                r_sub_lbl = st.selectbox("Sub-dividir cajas de tiempo en viaje por:", list(r_sub_map.keys()), index=0, key="s5_ruta_sub")
+
+            r_dim_col = r_dim_map[r_dim_lbl]
+            r_sub_col = r_sub_map[r_sub_lbl]
+            if r_sub_col == r_dim_col:
+                r_sub_col = None
+
+            def _prep_r_col(d_in: pd.DataFrame, col_m: str) -> pd.DataFrame:
+                d = d_in.copy()
+                if col_m == "Evol_Mes":
+                    d["_p_sort"] = d["Fecha_Reparto"].dt.to_period("M").dt.start_time
+                    d[col_m] = d["_p_sort"].dt.strftime("%Y-%m")
+                elif col_m == "Evol_Semana":
+                    d[col_m] = d["Semana_Label"]
+                elif col_m == "Operacion":
+                    d[col_m] = "CD " + d[col_m].astype(str)
+                else:
+                    d[col_m] = d[col_m].fillna("Sin dato").astype(str)
+                return d
+
+            df_rplot = _prep_r_col(tr_ok, r_dim_col)
+            if r_sub_col is not None:
+                df_rplot = _prep_r_col(df_rplot, r_sub_col)
+
+            fixed_ord_r = ("1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas") if r_dim_col == "Tipo_Viaje" else None
+            fig_ruta_box, _ = _build_grouped_boxplot_cached(
+                df_rplot,
+                None,
+                val_col="Tiempo_Ruta_hs",
+                dim_col=r_dim_col,
+                sub_col=r_sub_col,
+                unit_suffix="hs",
+                y_title="Tiempo en Viaje / Conducción (horas)",
+                use_tukey=bool(tukey_j),
+                fixed_dim_order=fixed_ord_r,
+                compute_summary_table=False,
+            )
+            st.plotly_chart(fig_ruta_box, use_container_width=True)
+
+        _render_s5_tiempo_ruta_fragment()
 
         st.divider()
 
@@ -6200,7 +6386,7 @@ with tab5:
 
                     cds_v_opts = ["Todos"] + sorted(v_ok_rk["Operacion"].dropna().astype(int).astype(str).unique().tolist())
                     tv_v_opts = ["Todos"] + sorted(v_ok_rk["_tv"].unique().tolist())
-                    tpv_v_opts = ["Todos", "Directo (1 tienda)", "Compartido (2 tiendas)", "Rutas (3+ tiendas)"]
+                    tpv_v_opts = ["Todos", "1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas"]
 
                     f1, f2, f3, f4, f5, f6 = st.columns([0.85, 0.75, 0.85, 1.15, 0.95, 1.15])
                     with f1:
@@ -6672,7 +6858,7 @@ with tab5:
                 with f_s5_c3:
                     tpv_int_sel = st.selectbox(
                         "Tipo de Viaje:",
-                        options=["Todos", "Directo (1 tienda)", "Compartido (2 tiendas)", "Rutas (3+ tiendas)"],
+                        options=["Todos", "1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas"],
                         index=0,
                         key="s5_int_tpv_sel",
                     )
