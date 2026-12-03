@@ -232,7 +232,7 @@ def _build_nomina_lookup(nomina_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 28):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 29):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -1502,7 +1502,7 @@ def _build_faceted_category_boxplot(
     fig = make_subplots(
         rows=1,
         cols=2,
-        subplot_titles=("🔵 Ruta Cercana (escala propia)", "🟠 Ruta Lejana (escala propia)"),
+        subplot_titles=("🔵 Ruta Cercana", "🟠 Ruta Lejana"),
         horizontal_spacing=0.09,
     )
 
@@ -5357,7 +5357,7 @@ with tab4:
                         f"{med_kms_v:.1f} km",
                         f"P25: {p25_kms_v:.0f} km  |  P75: {p75_kms_v:.0f} km  |  P90: {p90_kms_v:.0f} km",
                         "#16a34a",
-                        f"Muestra: <b>{_fmt_int(n_tv_clean)} / {_fmt_int(tot_viajes_cat4)} viajes ({_fmt_pct(pct_tv_rep)})</b> · {_fmt_int(int(round(tot_kms_sum)))} km tot.",
+                        f"Muestra: <b>{_fmt_int(n_tv_clean)} / {_fmt_int(tot_viajes_cat4)} viajes ({_fmt_pct(pct_tv_rep)})</b>",
                     ),
                     unsafe_allow_html=True,
                 )
