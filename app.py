@@ -232,7 +232,7 @@ def _build_nomina_lookup(nomina_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 32):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 33):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -6486,6 +6486,16 @@ with tab5:
         def _render_s5_viajes_fragment():
             st.markdown("### 1. Duración, Composición y Evolución Temporal de Viajes")
 
+            ops_s5_v_disp = sorted(viajes_ok_s5["Operacion"].dropna().astype(int).unique().tolist()) if not viajes_ok_s5.empty else []
+            cds_s5_v_sel = st.multiselect(
+                "Comparar almacenes (CDs) en este gráfico (por defecto todos los filtrados):",
+                options=ops_s5_v_disp,
+                default=ops_s5_v_disp,
+                format_func=lambda x: f"CD {x}",
+                placeholder="Seleccioná al menos un CD",
+                key="s5_v_cds_sel",
+            )
+
             cat_v5_sel = st.radio(
                 "Filtrar Categoría de Viaje (Cercana vs. Lejana):",
                 options=["Todas", "Cercana", "Lejana"],
@@ -6533,9 +6543,9 @@ with tab5:
                 v_sub_col = None
 
             df_v_res = pd.DataFrame()
-            if not viajes_ok_s5.empty:
-                df_vp_s5 = viajes_ok_s5.copy()
-                df_vt_s5 = trips_eval_s5.copy()
+            if not viajes_ok_s5.empty and cds_s5_v_sel:
+                df_vp_s5 = viajes_ok_s5[viajes_ok_s5["Operacion"].isin(cds_s5_v_sel)].copy()
+                df_vt_s5 = trips_eval_s5[trips_eval_s5["Operacion"].isin(cds_s5_v_sel)].copy()
                 if cat_v5_sel != "Todas":
                     df_vp_s5 = df_vp_s5[df_vp_s5["Categoria"] == cat_v5_sel].copy()
                     df_vt_s5 = df_vt_s5[df_vt_s5["Categoria"] == cat_v5_sel].copy()
@@ -6776,6 +6786,16 @@ with tab5:
 
             df_j_res = pd.DataFrame()
             if not jornadas_clean_s5.empty:
+                ops_s5_j_disp = sorted(jornadas_clean_s5["Operacion"].dropna().astype(int).unique().tolist())
+                cds_s5_j_sel = st.multiselect(
+                    "Comparar almacenes (CDs) en este gráfico (por defecto todos los filtrados):",
+                    options=ops_s5_j_disp,
+                    default=ops_s5_j_disp,
+                    format_func=lambda x: f"CD {x}",
+                    placeholder="Seleccioná al menos un CD",
+                    key="s5_j_cds_sel",
+                )
+
                 cat_j_sel = st.radio(
                     "Filtrar Categoría de Jornada (Cercana vs. Lejana):",
                     options=["Todas", "Cercana", "Lejana"],
@@ -6784,8 +6804,12 @@ with tab5:
                     key="s5_j_cat_radio",
                 )
 
-                df_jp_base = jornadas_clean_s5.copy()
-                df_jt_base = jornadas_all.copy()
+                if cds_s5_j_sel:
+                    df_jp_base = jornadas_clean_s5[jornadas_clean_s5["Operacion"].isin(cds_s5_j_sel)].copy()
+                    df_jt_base = jornadas_all[jornadas_all["Operacion"].isin(cds_s5_j_sel)].copy()
+                else:
+                    df_jp_base = jornadas_clean_s5.iloc[0:0].copy()
+                    df_jt_base = jornadas_all.iloc[0:0].copy()
                 if cat_j_sel != "Todas":
                     df_jp_base = df_jp_base[df_jp_base["Categoria_Jornada"] == cat_j_sel].copy()
                     df_jt_base = df_jt_base[df_jt_base["Categoria_Jornada"] == cat_j_sel].copy()
@@ -7077,18 +7101,16 @@ with tab5:
         st.divider()
 
         # -------------------------------------------------------------------------
-        # BLOQUE 3: CAMIÓN MODELO — HORIZONTE OBJETIVO ROTACIÓN 2
+        # BLOQUE 3: CAMIÓN MODELO — ROTACIÓN 2
         # -------------------------------------------------------------------------
         @_ui_fragment
         def _render_s5_camion_modelo_fragment():
-            st.markdown("### 3. Camión Modelo — Horizonte Objetivo Rotación 2")
+            st.markdown("### 3. Camión Modelo — Rotación 2")
             st.caption(
-                "Analiza exclusivamente los camiones que hacen **2 vueltas en el día (Rotación 2)**, excluyendo **Rutas +3 tiendas** "
-                "(que por volumen hacen 1 sola vuelta). Muestra el **Desempeño Real actual (Mediana P50)** y el **Objetivo Logístico (Cuartil Ágil P25)** "
-                "en las variables que podemos gestionar desde la operación: **carga en CD, estadía/descarga en tienda, tiendas por vuelta y duración de jornada**."
+                "Perfil operativo de los camiones con **2 vueltas en el día (Rotación 2)**, excluyendo **Rutas +3 tiendas**. "
+                "Muestra el **Desempeño Real actual (Mediana P50)** como indicador principal, junto con el **Objetivo (P25)** y el **Percentil 75 (P75)**."
             )
 
-            # Filtrar únicamente viajes de camiones con 2 vueltas en el día (Viajes_Plan_Dia == 2) y excluir Rutas +3 tiendas
             j_rot2_base = (
                 jornadas_clean_s5[jornadas_clean_s5["Viajes_Plan_Dia"] == 2].copy()
                 if not jornadas_clean_s5.empty
@@ -7105,7 +7127,6 @@ with tab5:
             else:
                 v_rot2_base = pd.DataFrame()
 
-            # Excluir Rutas +3 tiendas del modelo de doble vuelta
             if not v_rot2_base.empty:
                 v_rot2_base = v_rot2_base[v_rot2_base["Tipo_Viaje"] != "Rutas +3 tiendas"].copy()
             if not j_rot2_base.empty and "Detalle_Viajes_Dia" in j_rot2_base.columns:
@@ -7149,15 +7170,17 @@ with tab5:
                 st.warning("No hay registros suficientes de Rotación 2 para la combinación elegida.")
                 return
 
-            # 1. Carga en CD (Real P50 vs Objetivo P25)
+            # 1. Carga en CD (Real P50 principal | Objetivo P25 | P75)
             cd_p50_min = float(v_cm["Estadia_CD_Activa_min"].median())
             cd_p25_min = float(np.percentile(v_cm["Estadia_CD_Activa_min"].dropna(), 25))
+            cd_p75_min = float(np.percentile(v_cm["Estadia_CD_Activa_min"].dropna(), 75))
 
-            # 2. Estadía en Tienda (Total) y Descarga Efectiva (Puerta) — Real P50 vs Objetivo P25
+            # 2. Estadía en Tienda (Real P50 principal | Objetivo P25 | P75 + Descarga Puerta)
             st_cm_sub = dq_stores_filt[dq_stores_filt["Id Viaje"].isin(set(v_cm["Id Viaje"])) & dq_stores_filt["visita_efectiva"]].copy()
             st_cm_sub = st_cm_sub[(st_cm_sub["Tiempo de Estadia"] >= 5) & (st_cm_sub["Tiempo de Estadia"] <= 360)]
             est_st_p50_min = float(st_cm_sub["Tiempo de Estadia"].median()) if not st_cm_sub.empty else 45.0
             est_st_p25_min = float(np.percentile(st_cm_sub["Tiempo de Estadia"], 25)) if not st_cm_sub.empty else 30.0
+            est_st_p75_min = float(np.percentile(st_cm_sub["Tiempo de Estadia"], 75)) if not st_cm_sub.empty else 65.0
 
             if not st_cm_sub.empty and "dt_apertura_puerta" in st_cm_sub.columns and "dt_cierre_puerta" in st_cm_sub.columns:
                 _desc_cm = (st_cm_sub["dt_cierre_puerta"] - st_cm_sub["dt_apertura_puerta"]).dt.total_seconds() / 60.0
@@ -7168,43 +7191,43 @@ with tab5:
                 desc_p50_min = None
                 desc_p25_min = None
 
-            # 3. Productividad en Tiendas (Tiendas por vuelta y por día)
+            # 3. Tiendas por Viaje (Real P50 principal | Objetivo P75 por vuelta)
             tiendas_vuelta_p50 = float(v_cm["Tiendas_Plan_Viaje"].median())
             tiendas_vuelta_p75 = float(np.percentile(v_cm["Tiendas_Plan_Viaje"], 75))
-            tiendas_dia_p50 = float(j_cm["Tiendas_Dia"].median())
-            tiendas_dia_p75 = float(np.percentile(j_cm["Tiendas_Dia"], 75))
-            kms_dia_p50 = float(j_cm["KMS_Dia"].median())
+            kms_viaje_p50 = float(v_cm["KMS_Total"].median())
+            kms_viaje_p75 = float(np.percentile(v_cm["KMS_Total"], 75))
 
-            # 4. Duración de Jornada 2 Vueltas (Real P50 vs Objetivo P25 + Entre Vueltas)
+            # 4. Jornada 2 Vueltas (Real P50 principal | Objetivo P25 | P75 + Entre Vueltas)
             jor_2v_p50 = float(j_cm["Duracion_Jornada_hs"].median())
             jor_2v_p25 = float(np.percentile(j_cm["Duracion_Jornada_hs"], 25))
+            jor_2v_p75 = float(np.percentile(j_cm["Duracion_Jornada_hs"], 75))
             entre_v_p50 = float(j_cm["J_Entre_Vueltas_hs"].median() * 60.0)
             entre_v_p25 = float(np.percentile(j_cm["J_Entre_Vueltas_hs"] * 60.0, 25))
 
             desc_line_html = (
-                f"Descarga puerta: <b>Obj. {desc_p25_min:.0f} min</b> (Real: {desc_p50_min:.0f} min)"
+                f"Descarga puerta: <b>{desc_p50_min:.0f} min</b> (Obj. P25: {desc_p25_min:.0f} min)"
                 if (desc_p25_min is not None and desc_p50_min is not None)
-                else f"Ahorro objetivo: <b>-{max(0.0, est_st_p50_min - est_st_p25_min):.0f} min/tienda</b>"
+                else f"Muestra Rot. 2: <b>{_fmt_int(len(st_cm_sub))}</b> paradas"
             )
 
             cm1, cm2, cm3, cm4 = st.columns(4)
             with cm1:
                 st.markdown(
                     _kpi_card_html(
-                        "1. Carga en CD (Objetivo P25)",
-                        f"{cd_p25_min:.0f} min",
-                        f"Real actual (Mediana): {cd_p50_min:.0f} min",
+                        "1. Carga en CD (Real P50)",
+                        f"{cd_p50_min:.0f} min",
+                        f"Objetivo (P25): {cd_p25_min:.0f} min  |  P75: {cd_p75_min:.0f} min",
                         "#16a34a",
-                        f"Ahorro objetivo: <b>-{max(0.0, cd_p50_min - cd_p25_min):.0f} min por vuelta</b>",
+                        f"Brecha a objetivo: <b>-{max(0.0, cd_p50_min - cd_p25_min):.0f} min/vuelta</b>",
                     ),
                     unsafe_allow_html=True,
                 )
             with cm2:
                 st.markdown(
                     _kpi_card_html(
-                        "2. Estadía en Tienda (Objetivo P25)",
-                        f"{est_st_p25_min:.0f} min",
-                        f"Real actual (Mediana): {est_st_p50_min:.0f} min",
+                        "2. Estadía en Tienda (Real P50)",
+                        f"{est_st_p50_min:.0f} min",
+                        f"Objetivo (P25): {est_st_p25_min:.0f} min  |  P75: {est_st_p75_min:.0f} min",
                         "#1d4ed8",
                         desc_line_html,
                     ),
@@ -7213,22 +7236,22 @@ with tab5:
             with cm3:
                 st.markdown(
                     _kpi_card_html(
-                        "3. Tiendas Modelo (Rotación 2)",
-                        f"{tiendas_dia_p75:.0f} tiendas/día",
-                        f"Real actual: {tiendas_dia_p50:.0f} tiendas/día ({tiendas_vuelta_p50:.0f}/vuelta)",
+                        "3. Tiendas por Viaje (Real P50)",
+                        f"{tiendas_vuelta_p50:.0f} tiendas/viaje",
+                        f"Objetivo por viaje: {max(2, int(round(tiendas_vuelta_p75)))} tiendas ({max(4, int(round(tiendas_vuelta_p75 * 2)))}/día)",
                         "#7c3aed",
-                        f"Objetivo por vuelta: <b>{tiendas_vuelta_p75:.0f} tiendas</b> · {kms_dia_p50:.0f} km/día",
+                        f"KMS viaje (P50): <b>{kms_viaje_p50:.0f} km</b> (P75: {kms_viaje_p75:.0f} km)",
                     ),
                     unsafe_allow_html=True,
                 )
             with cm4:
                 st.markdown(
                     _kpi_card_html(
-                        "4. Jornada 2 Vueltas (Objetivo P25)",
-                        f"{jor_2v_p25:.1f} hs",
-                        f"Real actual (Mediana): {jor_2v_p50:.1f} hs",
+                        "4. Jornada 2 Vueltas (Real P50)",
+                        f"{jor_2v_p50:.1f} hs",
+                        f"Objetivo (P25): {jor_2v_p25:.1f} hs  |  P75: {jor_2v_p75:.1f} hs",
                         "#d97706",
-                        f"Entre vueltas: <b>Obj. {entre_v_p25:.0f} min</b> (Real: {entre_v_p50:.0f} min)",
+                        f"Entre vueltas: <b>{entre_v_p50:.0f} min</b> (Obj. P25: {entre_v_p25:.0f} min)",
                     ),
                     unsafe_allow_html=True,
                 )
@@ -7248,8 +7271,8 @@ with tab5:
                 ti_25 = float(np.percentile(sub_m["Tiempo_Tiendas_hs"], 25))
                 tot_50 = float(sub_m["Duracion_Viaje_hs"].median())
                 tot_25 = float(np.percentile(sub_m["Duracion_Viaje_hs"], 25))
+                tot_75 = float(np.percentile(sub_m["Duracion_Viaje_hs"], 75))
 
-                # Entre vueltas específico de ese CD
                 j_op_m = j_cm[j_cm["Operacion"] == op_m]
                 ev_op_25 = float(np.percentile(j_op_m["J_Entre_Vueltas_hs"], 25)) if not j_op_m.empty else (entre_v_p25 / 60.0)
                 jor_obj_2v = round(tot_25 * 2 + ev_op_25, 1)
@@ -7260,13 +7283,14 @@ with tab5:
                         "CD": f"CD {int(op_m)}",
                         "Esquema Vuelta": tpv_m,
                         "Viajes": n_m,
-                        "KMS": round(kms_m, 0),
+                        "KMS Viaje (P50)": round(kms_m, 0),
                         "CD (Real -> Obj.)": f"{cd_50:.2f}h -> {cd_25:.2f}h",
                         "Viaje Ruta (Real -> Obj.)": f"{ru_50:.2f}h -> {ru_25:.2f}h",
                         "Tiendas (Real -> Obj.)": f"{ti_50:.2f}h -> {ti_25:.2f}h",
                         "1 Vuelta Real (P50)": round(tot_50, 2),
                         "1 Vuelta Obj. (P25)": round(tot_25, 2),
-                        "Jornada 2 Vueltas Obj.": f"{jor_obj_2v:.1f} hs",
+                        "1 Vuelta P75": round(tot_75, 2),
+                        "Jornada 2V Obj. (P25)": f"{jor_obj_2v:.1f} hs",
                         "Evaluación Jornada": viab_8h,
                     }
                 )
