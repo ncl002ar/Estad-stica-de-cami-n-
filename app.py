@@ -232,7 +232,7 @@ def _build_nomina_lookup(nomina_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 18):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 19):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -1009,10 +1009,11 @@ def _add_clean_box_traces(
     group_name: str = "",
     show_legend: bool = False,
 ):
-    """Dibuja cajas limpias con 1 sola tarjeta en español (Bigote Máximo, P90, Q3, Media, Mediana, Q1, Bigote Mínimo)
-    y marcador rombo rojo para P90 al apoyar el mouse en cualquier parte de la caja."""
-    def _build_card(hi_w: float, p90_v: float, q3_v: float, mean_v: float, med_v: float, q1_v: float, lo_w: float, n_cnt: int) -> str:
+    """Dibuja cajas limpias con bigotes Tukey (Q1/Q3 ± 1.5·IQR), puntos atípicos (outliers),
+    marcador rombo rojo P90 y 1 sola tarjeta en español al apoyar el mouse."""
+    def _build_card(hi_w: float, p90_v: float, q3_v: float, mean_v: float, med_v: float, q1_v: float, lo_w: float, n_cnt: int, n_out: int) -> str:
         header = f"<b>{group_name}</b> (n={n_cnt:,})<br>" if (show_legend and group_name) else f"<b>Muestra: n={n_cnt:,}</b><br>"
+        out_line = f"Atípicos (outliers): <b>{n_out:,}</b><br>" if n_out > 0 else ""
         return (
             f"{header}"
             f"Bigote Máximo: <b>{hi_w:.1f} {unit_suffix}</b><br>"
@@ -1021,11 +1022,20 @@ def _add_clean_box_traces(
             f"Media: <b>{mean_v:.1f} {unit_suffix}</b><br>"
             f"Mediana (50%): <b>{med_v:.1f} {unit_suffix}</b><br>"
             f"Q1 (25%): <b>{q1_v:.1f} {unit_suffix}</b><br>"
-            f"Bigote Mínimo: <b>{lo_w:.1f} {unit_suffix}</b>"
+            f"Bigote Mínimo: <b>{lo_w:.1f} {unit_suffix}</b><br>"
+            f"{out_line}"
         )
 
+    def _sample_outliers(s_out: pd.Series, max_pts: int = 180) -> np.ndarray:
+        vals_u = np.round(s_out.values, 1)
+        if len(vals_u) <= max_pts:
+            return vals_u
+        # Muestreo estratificado por cuantiles para conservar toda la forma de los extremos sin sobrecargar el navegador
+        qs = np.linspace(0, 100, max_pts)
+        return np.round(np.percentile(vals_u, qs), 1)
+
     if show_legend and group_name:
-        x_valid, lf_l, q1_l, med_l, q3_l, uf_l, mean_l, p90_l, spans_l, cards_l = [], [], [], [], [], [], [], [], [], []
+        x_valid, lf_l, q1_l, med_l, q3_l, uf_l, mean_l, spans_l, cards_l = [], [], [], [], [], [], [], [], []
         for x_lbl, vals in zip(x_labels, series_list):
             s = vals.dropna()
             if len(s) == 0:
@@ -1035,10 +1045,12 @@ def _add_clean_box_traces(
             if use_tukey:
                 iqr = q3_v - q1_v
                 lo_w = max(float(s.min()), float(q1_v - 1.5 * iqr))
-                hi_w = max(min(float(s.max()), float(q3_v + 1.5 * iqr)), float(p90_v))
+                hi_w = min(float(s.max()), float(q3_v + 1.5 * iqr))
+                n_out = int(((s < lo_w) | (s > hi_w)).sum())
             else:
                 lo_w = float(s.min())
                 hi_w = float(s.max())
+                n_out = 0
             x_valid.append(x_lbl)
             lf_l.append(round(lo_w, 1))
             q1_l.append(round(q1_v, 1))
@@ -1046,9 +1058,8 @@ def _add_clean_box_traces(
             q3_l.append(round(q3_v, 1))
             uf_l.append(round(hi_w, 1))
             mean_l.append(round(mean_v, 1))
-            p90_l.append(round(p90_v, 1))
-            spans_l.append(max(0.2, round(max(hi_w, p90_v) - lo_w, 1)))
-            cards_l.append(_build_card(hi_w, p90_v, q3_v, mean_v, med_v, q1_v, lo_w, len(s)))
+            spans_l.append(max(0.2, round(hi_w - lo_w, 1)))
+            cards_l.append(_build_card(hi_w, p90_v, q3_v, mean_v, med_v, q1_v, lo_w, len(s), n_out))
 
         if not x_valid:
             return
@@ -1087,8 +1098,9 @@ def _add_clean_box_traces(
         )
         return
 
-    # Caso sin sub-corte (1 caja por posición X, cada una con su color + marcador P90)
+    # Caso sin sub-corte: 1 caja por posición X + puntos atípicos (outliers) + rombo P90
     p90_x, p90_y = [], []
+    out_x_all, out_y_all, out_col_all = [], [], []
     for idx_b, (x_lbl, vals) in enumerate(zip(x_labels, series_list)):
         s = vals.dropna()
         if len(s) == 0:
@@ -1099,14 +1111,25 @@ def _add_clean_box_traces(
             iqr = q3_v - q1_v
             lo_w = max(float(s.min()), float(q1_v - 1.5 * iqr))
             hi_w = min(float(s.max()), float(q3_v + 1.5 * iqr))
+            s_outliers = s[(s < lo_w) | (s > hi_w)]
+            n_out = int(len(s_outliers))
         else:
             lo_w = float(s.min())
             hi_w = float(s.max())
+            s_outliers = pd.Series(dtype=float)
+            n_out = 0
 
         col_hex = colors[idx_b % len(colors)]
-        card_txt = _build_card(hi_w, p90_v, q3_v, mean_v, med_v, q1_v, lo_w, len(s))
+        card_txt = _build_card(hi_w, p90_v, q3_v, mean_v, med_v, q1_v, lo_w, len(s), n_out)
         p90_x.append(x_lbl)
         p90_y.append(round(p90_v, 1))
+
+        if n_out > 0:
+            pts_y = _sample_outliers(s_outliers)
+            out_x_all.extend([x_lbl] * len(pts_y))
+            out_y_all.extend(pts_y.tolist())
+            out_col_all.extend([col_hex] * len(pts_y))
+
         fig.add_trace(
             go.Box(
                 x=[x_lbl],
@@ -1127,7 +1150,7 @@ def _add_clean_box_traces(
         fig.add_trace(
             go.Bar(
                 x=[x_lbl],
-                y=[max(0.2, round(max(hi_w, p90_v) - lo_w, 1))],
+                y=[max(0.2, round(hi_w - lo_w, 1))],
                 base=[round(lo_w, 1)],
                 width=0.52,
                 name="",
@@ -1135,6 +1158,24 @@ def _add_clean_box_traces(
                 marker=dict(color="rgba(0,0,0,0)", line=dict(width=0)),
                 customdata=[card_txt],
                 hovertemplate="%{customdata}<extra></extra>",
+            )
+        )
+    if out_x_all:
+        fig.add_trace(
+            go.Scatter(
+                x=out_x_all,
+                y=out_y_all,
+                mode="markers",
+                name="Atípicos (Outliers)",
+                showlegend=True,
+                marker=dict(
+                    symbol="circle-open",
+                    size=5,
+                    color=out_col_all,
+                    opacity=0.65,
+                    line=dict(width=1.2),
+                ),
+                hovertemplate=f"<b>%{{x}}</b><br>Valor atípico: <b>%{{y:.1f}} {unit_suffix}</b><extra></extra>",
             )
         )
     if p90_x:
@@ -4710,7 +4751,7 @@ with tab3:
                     )
                     top_hi = src_hi_t3.head(int(top_n_rk)).iloc[::-1].copy()
                     colors_hi = [
-                        "#dc2626" if v >= 30 else ("#f59e0b" if v > 0 else "#16a34a")
+                        "#dc2626" if v > 0 else "#16a34a"
                         for v in top_hi["Demora Extra (min)"]
                     ]
                     fig_hi = go.Figure(
@@ -5419,7 +5460,7 @@ with tab4:
                     c_int_hi = [
                         "#1d4ed8"
                         if m_col_i == "Vel. Entre Tiendas (km/h)"
-                        else ("#dc2626" if v >= 20 else ("#f59e0b" if v > 0 else "#16a34a"))
+                        else ("#dc2626" if v > 0 else "#16a34a")
                         for v in top_int_hi["Demora Extra (min)"]
                     ]
                     fig_int_hi = go.Figure(
@@ -6446,7 +6487,7 @@ with tab5:
                                 )
                                 top_v_hi = src_v_hi.head(int(top_n_v)).iloc[::-1].copy()
                                 col_vhi = [
-                                    "#dc2626" if v >= 1.0 else ("#f59e0b" if v > 0 else "#16a34a")
+                                    "#dc2626" if v > 0 else "#16a34a"
                                     for v in top_v_hi["Demora_Extra_hs"]
                                 ]
                                 fig_vhi = go.Figure(
@@ -6673,7 +6714,7 @@ with tab5:
                                 )
                                 top_j_hi = src_j_hi.head(int(top_n_j)).iloc[::-1].copy()
                                 col_jhi = [
-                                    "#dc2626" if v >= 1.2 else ("#f59e0b" if v > 0 else "#16a34a")
+                                    "#dc2626" if v > 0 else "#16a34a"
                                     for v in top_j_hi["Demora_Extra_hs"]
                                 ]
                                 fig_jhi = go.Figure(
