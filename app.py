@@ -232,7 +232,7 @@ def _build_nomina_lookup(nomina_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 36):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 37):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -6425,11 +6425,11 @@ with tab5:
             modo_lbl_kpi = "Estimado" if usar_estadia_cd_ajust else "Real"
             st.markdown(
                 _kpi_card_html(
-                    f"Tasa Rotación 2 en Cercanas ({modo_lbl_kpi})",
+                    f"Rotación 2 en Cercanas ({modo_lbl_kpi})",
                     _fmt_pct(pct_r2_apto),
-                    f"Rotación 2: {_fmt_int(j_2v_cnt)} jorn. ({cam_dia_r2:.1f}/día) | Rot. 1: {_fmt_int(j_1v_cnt)} ({cam_dia_r1:.1f}/día)",
+                    f"{_fmt_int(j_apto_r2_2v)} de {_fmt_int(len(j_apto_r2))} jornadas Cercanas (sin rutas)",
                     "#d97706",
-                    f"Cercanas sin rutas: <b>{_fmt_int(j_apto_r2_2v)} / {_fmt_int(len(j_apto_r2))}</b> jornadas del período",
+                    f"Total flota: <b>{_fmt_int(j_2v_cnt)}</b> Rotación 2 | <b>{_fmt_int(j_1v_cnt)}</b> Rotación 1",
                 ),
                 unsafe_allow_html=True,
             )
