@@ -232,7 +232,7 @@ def _build_nomina_lookup(nomina_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 35):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 36):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -6383,10 +6383,15 @@ with tab5:
             j_apto_r2 = jornadas_clean_s5[_m_apto_r2]
             j_apto_r2_2v = int((j_apto_r2["Viajes_Plan_Dia"] >= 2).sum())
             pct_r2_apto = (j_apto_r2_2v / len(j_apto_r2) * 100) if len(j_apto_r2) > 0 else 0.0
+            n_fechas_op = max(1, int(jornadas_clean_s5["Fecha_Reparto"].nunique()))
+            cam_dia_r2 = j_2v_cnt / n_fechas_op
+            cam_dia_r1 = j_1v_cnt / n_fechas_op
         else:
             j_apto_r2 = pd.DataFrame()
             j_apto_r2_2v = 0
             pct_r2_apto = 0.0
+            cam_dia_r2 = 0.0
+            cam_dia_r1 = 0.0
 
         med_j_tot = float(jornadas_clean_s5["Duracion_Jornada_hs"].median()) if ok_j_act > 0 else 0.0
         med_j_1v = float(j_1v["Duracion_Jornada_hs"].median()) if len(j_1v) > 0 else 0.0
@@ -6422,9 +6427,9 @@ with tab5:
                 _kpi_card_html(
                     f"Tasa Rotación 2 en Cercanas ({modo_lbl_kpi})",
                     _fmt_pct(pct_r2_apto),
-                    f"Rotación 2: {_fmt_int(j_2v_cnt)} días  |  Rotación 1: {_fmt_int(j_1v_cnt)} días",
+                    f"Rotación 2: {_fmt_int(j_2v_cnt)} jorn. ({cam_dia_r2:.1f}/día) | Rot. 1: {_fmt_int(j_1v_cnt)} ({cam_dia_r1:.1f}/día)",
                     "#d97706",
-                    f"Base Cercanas sin rutas: <b>{_fmt_int(j_apto_r2_2v)} / {_fmt_int(len(j_apto_r2))}</b> jornadas",
+                    f"Cercanas sin rutas: <b>{_fmt_int(j_apto_r2_2v)} / {_fmt_int(len(j_apto_r2))}</b> jornadas del período",
                 ),
                 unsafe_allow_html=True,
             )
@@ -6435,7 +6440,7 @@ with tab5:
                     f"{med_j_tot:.1f} hs",
                     f"Rotación 1: {med_j_1v:.1f} hs  |  Rotación 2: {med_j_2v:.1f} hs",
                     "#0f172a",
-                    f"Tiempo entre viajes (Rot. 2): <b>{med_entre_v_min:.0f} min</b> · Viaje: {med_dur_v_s5:.1f} hs",
+                    f"Tiempo entre viajes (Rotación 2): <b>{med_entre_v_min:.0f} min</b>",
                 ),
                 unsafe_allow_html=True,
             )
@@ -7079,7 +7084,7 @@ with tab5:
                                 go.Bar(
                                     x=df_cj_res["_x_bar"],
                                     y=df_cj_res["Tiempo entre Viajes (hs)"],
-                                    name="4. Tiempo entre Viajes (Retorno V1 + Espera CD)",
+                                    name="4. Tiempo entre Viajes (Retorno V1)",
                                     marker_color="#7c3aed",
                                     text=[f"{h:.1f}h ({p:.0f}%)" if h > 0.05 else "" for h, p in zip(df_cj_res["Tiempo entre Viajes (hs)"], df_cj_res["% Tiempo entre Viajes"])],
                                     textposition="inside",
