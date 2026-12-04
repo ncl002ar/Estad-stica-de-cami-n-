@@ -232,7 +232,7 @@ def _build_nomina_lookup(nomina_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 37):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 38):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -6382,16 +6382,13 @@ with tab5:
             )
             j_apto_r2 = jornadas_clean_s5[_m_apto_r2]
             j_apto_r2_2v = int((j_apto_r2["Viajes_Plan_Dia"] >= 2).sum())
+            j_apto_r2_1v = int((j_apto_r2["Viajes_Plan_Dia"] == 1).sum())
             pct_r2_apto = (j_apto_r2_2v / len(j_apto_r2) * 100) if len(j_apto_r2) > 0 else 0.0
-            n_fechas_op = max(1, int(jornadas_clean_s5["Fecha_Reparto"].nunique()))
-            cam_dia_r2 = j_2v_cnt / n_fechas_op
-            cam_dia_r1 = j_1v_cnt / n_fechas_op
         else:
             j_apto_r2 = pd.DataFrame()
             j_apto_r2_2v = 0
+            j_apto_r2_1v = 0
             pct_r2_apto = 0.0
-            cam_dia_r2 = 0.0
-            cam_dia_r1 = 0.0
 
         med_j_tot = float(jornadas_clean_s5["Duracion_Jornada_hs"].median()) if ok_j_act > 0 else 0.0
         med_j_1v = float(j_1v["Duracion_Jornada_hs"].median()) if len(j_1v) > 0 else 0.0
@@ -6427,9 +6424,9 @@ with tab5:
                 _kpi_card_html(
                     f"Rotación 2 en Cercanas ({modo_lbl_kpi})",
                     _fmt_pct(pct_r2_apto),
-                    f"{_fmt_int(j_apto_r2_2v)} de {_fmt_int(len(j_apto_r2))} jornadas Cercanas (sin rutas)",
+                    f"Rotación 2: {_fmt_int(j_apto_r2_2v)} jorn. | Rotación 1: {_fmt_int(j_apto_r2_1v)} jorn.",
                     "#d97706",
-                    f"Total flota: <b>{_fmt_int(j_2v_cnt)}</b> Rotación 2 | <b>{_fmt_int(j_1v_cnt)}</b> Rotación 1",
+                    f"Sobre <b>{_fmt_int(len(j_apto_r2))}</b> jornadas Cercanas (sin rutas)",
                 ),
                 unsafe_allow_html=True,
             )
