@@ -232,7 +232,7 @@ def _build_nomina_lookup(nomina_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 38):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 39):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -270,8 +270,26 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
     )
     df_a["Ref_Clean"] = df_a["Operacion"].astype(str) + " - " + df_a["Contador"].astype(str)
 
-    # 3. Limpieza UNIGIS (TMS)
+    def _parse_dt_flex(series: pd.Series, fmt: str | None = None) -> pd.Series:
+        if pd.api.types.is_datetime64_any_dtype(series):
+            return pd.to_datetime(series, errors="coerce")
+        if fmt:
+            parsed = pd.to_datetime(series, format=fmt, errors="coerce")
+            if parsed.isna().sum() > len(series) * 0.5:
+                parsed = pd.to_datetime(series, dayfirst=True, errors="coerce")
+            return parsed
+        return pd.to_datetime(series, dayfirst=True, errors="coerce")
+
+    # 3. Limpieza UNIGIS (TMS) — Normalizar nombres de columnas (soporta formato nuevo sin espacios y formato anterior)
     df_u = df_u_raw.copy()
+    col_aliases_u = {
+        "IdViaje": "Id Viaje",
+        "RefExterna Viaje": "Ref Externa Viaje",
+        "InicioHorarioVisitaReal": "Inicio Horario Visita Real",
+        "FechaHoraSalida": "Fecha Hora Salida",
+        "TotalBultos": "Total Bultos",
+    }
+    df_u.rename(columns={k: v for k, v in col_aliases_u.items() if k in df_u.columns and v not in df_u.columns}, inplace=True)
     if "Interno" in df_u.columns:
         int_clean_u = _clean_int_str(df_u["Interno"]).fillna(
             df_u["Interno"].fillna("").astype(str).str.strip()
@@ -296,7 +314,7 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
         df_u = df_u[~df_u["Ref Externa Viaje"].fillna("").astype(str).str.strip().isin(refs_excluidas_amrepa)].copy()
 
     df_u["Operacion"] = pd.to_numeric(df_u["Operacion"], errors="coerce").astype("Int64")
-    df_u["Fecha_Reparto"] = pd.to_datetime(df_u["Fecha Reparto"], format="%d/%m/%Y", errors="coerce")
+    df_u["Fecha_Reparto"] = _parse_dt_flex(df_u["Fecha Reparto"], fmt="%d/%m/%Y")
 
     # Parseo de Distancia en Activacion (si viene en el reporte)
     if "Distancia en Activacion" in df_u.columns:
@@ -644,16 +662,14 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
         else:
             u_clean_num[col_vol + "_num"] = np.nan
 
-    # Parseo de timestamps de puerta trasera (vienen en UTC; se ajustan +3h a hora local Argentina UTC-3)
+    # Parseo de timestamps de puerta trasera (ya vienen ajustados a hora local Argentina en el reporte)
     if "Apertura Puerta Trasera" in u_clean_num.columns:
-        ap_raw = pd.to_datetime(u_clean_num["Apertura Puerta Trasera"], format="%d/%m/%Y %H:%M:%S", errors="coerce")
-        u_clean_num["dt_apertura_puerta"] = ap_raw + pd.Timedelta(hours=3)
+        u_clean_num["dt_apertura_puerta"] = _parse_dt_flex(u_clean_num["Apertura Puerta Trasera"], fmt="%d/%m/%Y %H:%M:%S")
     else:
         u_clean_num["dt_apertura_puerta"] = pd.NaT
 
     if "Cierre Puerta Trasera" in u_clean_num.columns:
-        ci_raw = pd.to_datetime(u_clean_num["Cierre Puerta Trasera"], format="%d/%m/%Y %H:%M:%S", errors="coerce")
-        u_clean_num["dt_cierre_puerta"] = ci_raw + pd.Timedelta(hours=3)
+        u_clean_num["dt_cierre_puerta"] = _parse_dt_flex(u_clean_num["Cierre Puerta Trasera"], fmt="%d/%m/%Y %H:%M:%S")
     else:
         u_clean_num["dt_cierre_puerta"] = pd.NaT
     u_clean_num["Mes_Label"] = u_clean_num["Fecha_Reparto"].dt.strftime("%Y-%m").fillna("Sin fecha")
@@ -665,11 +681,11 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
     )
 
     # Parseo de timestamps reales para detectar solapamientos horarios entre tiendas consecutivas
-    u_clean_num["dt_ini_real"] = pd.to_datetime(
-        u_clean_num["Inicio Horario Visita Real"], format="%d/%m/%Y %H:%M:%S", errors="coerce"
+    u_clean_num["dt_ini_real"] = _parse_dt_flex(
+        u_clean_num["Inicio Horario Visita Real"], fmt="%d/%m/%Y %H:%M:%S"
     )
-    u_clean_num["dt_fin_real"] = pd.to_datetime(
-        u_clean_num["Fecha Hora Salida"], format="%d/%m/%Y %H:%M:%S", errors="coerce"
+    u_clean_num["dt_fin_real"] = _parse_dt_flex(
+        u_clean_num["Fecha Hora Salida"], fmt="%d/%m/%Y %H:%M:%S"
     )
     u_clean_num["prev_dt_fin_real"] = u_clean_num.groupby("Id Viaje")["dt_fin_real"].shift(1)
 
@@ -4746,7 +4762,7 @@ with tab3:
             with st.expander("🚪 Fases de Estadía en Tienda (Sensor Puerta Trasera: Espera + Descarga + Egreso)", expanded=(puerta_activa_cnt > 0)):
                 if puerta_activa_cnt > 0:
                     st.caption(
-                        "Desglose operativo sobre las tiendas limpias con sensor de puerta válido (timestamps de puerta convertidos automáticamente de **UTC a hora Argentina UTC-3** "
+                        "Desglose operativo sobre las tiendas limpias con sensor de puerta válido (timestamps de puerta en **hora local Argentina** "
                         "y filtrando aperturas de prueba `< 2 min`)."
                     )
                     dp_c1, dp_c2, dp_c3 = st.columns([1.15, 1.2, 0.7])
