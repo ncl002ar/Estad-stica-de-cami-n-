@@ -233,7 +233,7 @@ def _build_nomina_lookup(nomina_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 45):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 46):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -2649,7 +2649,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v45")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v46")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -8503,12 +8503,11 @@ def _build_daily_audit_df_cached(df_day_u: pd.DataFrame) -> pd.DataFrame:
     df_d = df_day_u.copy()
     df_d["_orig_idx"] = np.arange(len(df_d))
 
-    # 1. Contexto a nivel Id Viaje para cruzar reglas de congruencia
+    # Contexto a nivel Id Viaje para cruzar reglas de congruencia
     st_mask = df_d["Tipo de Zona"].isin(["Tienda", "Sin zona"])
     st_vis_cnt = df_d[st_mask].groupby("Id Viaje")["visita_efectiva"].sum().to_dict()
     st_plan_cnt = df_d[st_mask].groupby("Id Viaje").size().to_dict()
     st_min_ini = df_d[st_mask].groupby("Id Viaje")["dt_ini_real"].min().to_dict()
-    st_max_fin = df_d[st_mask].groupby("Id Viaje")["dt_fin_real"].max().to_dict()
     kms_par_sum_map = df_d[st_mask].groupby("Id Viaje")["KMS Parada_num"].sum().to_dict()
 
     cd1_mask = (df_d["Tipo de Zona"] == "CD - Carga") & (df_d["cd_seq"] == 1)
@@ -8556,7 +8555,6 @@ def _build_daily_audit_df_cached(df_day_u: pd.DataFrame) -> pd.DataFrame:
         tv_min = r.get("Tiempo en Viaje", np.nan)
         kms_p = r.get("KMS Parada_num", np.nan)
         kms_tot_v = r.get("KMS Total Viaje_num", np.nan)
-        vel_rep = r.get("Velocidad Real Calculada_num", np.nan)
         ord_z = r.get("Orden Visita Zona", np.nan)
         dist_act = r.get("Dist_Activacion_km", np.nan)
         dt_ap = r.get("dt_apertura_puerta", pd.NaT)
@@ -8571,13 +8569,13 @@ def _build_daily_audit_df_cached(df_day_u: pd.DataFrame) -> pd.DataFrame:
         v_cd1_ord = cd1_ord_map.get(vid, np.nan)
         v_kms_par_sum = float(kms_par_sum_map.get(vid, 0.0) or 0.0)
 
-        # Lista de tuplas: (severidad, dominio, etiqueta_hallazgo, detalle, accion, responsable)
+        # Lista de tuplas: (severidad, dominio, incidencia_estandar, detalle, accion_unica, responsable_unico)
         inc_items = []
 
         def _add_inc(sev_i: int, dom_i: str, tag_i: str, det_i: str, acc_i: str, resp_i: str):
             inc_items.append((sev_i, dom_i, tag_i, det_i, acc_i, resp_i))
 
-        # --- DOMINIO 1: INTEGRIDAD E INTERFAZ WMS/TMS ---
+        # --- DOMINIO 1: INTERFAZ Y REFERENCIAS ---
         if not ref_val:
             _add_inc(
                 2,
@@ -8603,20 +8601,20 @@ def _build_daily_audit_df_cached(df_day_u: pd.DataFrame) -> pd.DataFrame:
                 "Interfaz/Ref",
                 "Tienda Sin Bultos (0)",
                 f"Tienda {t_cod} planificada sin bultos informados en UNIGIS",
-                "Verificar interfaz de carga WMS -> TMS",
+                "Verificar interfaz WMS -> TMS",
                 "Soporte TMS / WMS",
             )
 
-        # --- FILA RETORNO CD (cd_seq > 1) ---
+        # --- FILA RETORNO CD (cd_seq > 1): informativo / no bloqueante del viaje ---
         if tz == "CD - Carga" and cd_seq > 1:
             t_ret = r.get("Tiempo Retorno", np.nan)
             k_ret = r.get("KMS Retorno_num", np.nan)
             if obs_err:
                 _add_inc(
-                    2,
+                    1,
                     "Interfaz/Ref",
                     "Error en Finalización",
-                    "Viaje cerró con Error en finalización al retornar al CD",
+                    "Viaje cerró con Error en finalización al retornar al CD (no excluye el viaje)",
                     "Revisar cierre manual / geocerca CD",
                     "Tráfico / Soporte TMS",
                 )
@@ -8625,7 +8623,7 @@ def _build_daily_audit_df_cached(df_day_u: pd.DataFrame) -> pd.DataFrame:
                     1,
                     "Tiempos/Vel",
                     "Sin Dato Retorno ('...')",
-                    "Fila retorno CD sin Tiempo Retorno ni KMS Retorno",
+                    "Fila retorno CD sin Tiempo/KMS Retorno (informativo, no excluye el viaje)",
                     "Verificar cierre en geocerca CD",
                     "Tráfico / Soporte TMS",
                 )
@@ -8636,7 +8634,7 @@ def _build_daily_audit_df_cached(df_day_u: pd.DataFrame) -> pd.DataFrame:
                     _add_inc(
                         1,
                         "Tiempos/Vel",
-                        f"Retorno Excesivo (>{int(max_r_lim)}m)",
+                        "Retorno Excesivo",
                         f"Tiempo retorno de {int(t_ret)} min ({t_ret/60:.1f} hs) supera tope {cat_v}",
                         "Verificar demora en regreso o cierre tardío",
                         "Tráfico / Transporte",
@@ -8651,7 +8649,7 @@ def _build_daily_audit_df_cached(df_day_u: pd.DataFrame) -> pd.DataFrame:
                         "Soporte TMS",
                     )
         else:
-            # --- DOMINIO 2: GPS Y GEOCERCAS ---
+            # --- DOMINIO 2: GPS Y GEOCERCAS / CD ORIGEN ---
             if tz == "CD - Carga" and cd_seq == 1:
                 if v_vis_trip == 0 and pd.isna(dt_ini):
                     _add_inc(
@@ -8677,11 +8675,11 @@ def _build_daily_audit_df_cached(df_day_u: pd.DataFrame) -> pd.DataFrame:
                 elif pd.isna(dt_ini) or pd.isna(est_min):
                     d_str = f" (activado a {dist_act:.1f} km del CD)" if pd.notna(dist_act) else ""
                     _add_inc(
-                        1,
-                        "GPS/Geocerca",
+                        2,
+                        "Estadías",
                         "Sin Estadía CD Origen",
                         f"Falta entrada/salida en CD Origen{d_str}",
-                        "Revisar activación batch / polígono CD",
+                        "Adelantar activación viaje / revisar polígono CD",
                         "Tráfico / Soporte TMS",
                     )
                 else:
@@ -8739,7 +8737,7 @@ def _build_daily_audit_df_cached(df_day_u: pd.DataFrame) -> pd.DataFrame:
                         "GPS/Geocerca",
                         "Viaje Ciego (0% GPS)",
                         f"Tienda {t_cod} sin visita porque todo el viaje (0/{v_plan_trip}) estuvo ciego",
-                        "Auditar equipo satelital del Interno",
+                        "Auditar equipo satelital / encendido GPS",
                         "Proveedor Satelital / Flota",
                     )
                 elif obs_no_vis and v_vis_trip > 0:
@@ -8797,18 +8795,18 @@ def _build_daily_audit_df_cached(df_day_u: pd.DataFrame) -> pd.DataFrame:
                     if pd.isna(est_min) or est_min < min_lim:
                         val_e = f"{int(est_min)} min" if pd.notna(est_min) else "vacía"
                         _add_inc(
-                            1,
+                            2,
                             "Estadías",
-                            f"Estadía Muy Corta (<{int(min_lim)}m)",
+                            "Estadía Tienda Muy Corta / Vacía",
                             f"Estadía en Tienda {t_cod} de {val_e} (piso esperado {int(min_lim)}m para {v_plan_trip} tienda/s)",
-                            "Verificar si pasó de largo o radio de geocerca chico",
+                            "Verificar descarga / radio geocerca Tienda",
                             "Tráfico / Ingeniería",
                         )
                     elif est_min > max_lim:
                         _add_inc(
                             2,
                             "Estadías",
-                            f"Estadía Excesiva (>{int(max_lim)}m)",
+                            "Estadía Tienda Excesiva",
                             f"Estadía de {int(est_min)} min ({est_min/60:.1f} hs) supera tope {cat_v} ({int(max_lim)} min)",
                             "Auditar demora en descarga o falta de cierre",
                             "Operación Tienda / Transporte",
@@ -8894,14 +8892,14 @@ def _build_daily_audit_df_cached(df_day_u: pd.DataFrame) -> pd.DataFrame:
                                 "Ingeniería / Soporte TMS",
                             )
 
-            # Etiquetas globales UNIGIS (si no se agregaron ya)
+            # Etiquetas globales UNIGIS
             existing_tags = {x[2] for x in inc_items}
             if obs_err and "Error en Finalización" not in existing_tags:
                 _add_inc(
-                    2,
+                    1,
                     "Interfaz/Ref",
                     "Error en Finalización",
-                    "UNIGIS reportó Error en finalización al cerrar el viaje",
+                    "UNIGIS reportó Error en finalización al cerrar el viaje (no excluye el viaje)",
                     "Revisar cierre manual / geocerca CD",
                     "Tráfico / Soporte TMS",
                 )
@@ -8912,7 +8910,7 @@ def _build_daily_audit_df_cached(df_day_u: pd.DataFrame) -> pd.DataFrame:
                     "Interfaz/Ref",
                     "Activación Tarde (>5 km)",
                     f"Viaje activado fuera del radio del CD{d_a}",
-                    "Sincronizar despacho WMS -> TMS antes de salida",
+                    "Adelantar activación viaje antes de salir del CD",
                     "Tráfico / Sistemas CD",
                 )
             if obs_gps and not any("GPS" in t or "Viaje Ciego" in t for t in existing_tags):
@@ -8936,7 +8934,6 @@ def _build_daily_audit_df_cached(df_day_u: pd.DataFrame) -> pd.DataFrame:
             resp_l.append("—")
             sev_l.append(0)
         else:
-            # Ordenar por severidad descendente para priorizar el hallazgo principal
             inc_items.sort(key=lambda x: -x[0])
             max_s = inc_items[0][0]
             estados.append("🚨 Incongruencia" if max_s == 2 else "⚠️ Advertencia")
@@ -8966,8 +8963,8 @@ with tab7:
     def _render_tab7_auditoria_diaria_fragment():
         st.subheader("Auditoría Diaria y Control Estadístico de Datos")
         st.caption(
-            "Barrido integral **multi-incidencia** sobre los viajes del día operativo (por defecto el **día anterior** al último corte): "
-            "valida **Interfaz/Ref**, **GPS/Geocercas**, **Secuencia Horaria**, **Estadías**, **Tiempos/Velocidades**, **Sensor de Puerta** y **Contadores WMS faltantes**."
+            "Control de calidad de extremo a extremo (de lo **macro WMS -> TMS** al **detalle operativo por viaje y parada**). "
+            "Los datos de **retorno al CD** se auditan como informativos, pero **no invalidan** un viaje que tiene CD Origen y todas sus tiendas OK."
         )
 
         audit_u_all = data.get("audit_raw_u", pd.DataFrame())
@@ -9020,10 +9017,10 @@ with tab7:
 
         df_day_audited = _build_daily_audit_df_cached(df_day_raw)
 
-        # Filtros operativos (CD, Categoría, Dominio de Control, Interno, Tienda, Estado)
+        # Filtros operativos (CD, Categoría, Dominio de Control, Interno, Tienda, Severidad)
         f7_1, f7_2, f7_3, f7_4, f7_5, f7_6 = st.columns([0.75, 0.85, 1.0, 0.9, 0.9, 1.15])
         cds_s7_opts = ["Todos"] + sorted(df_day_audited["Operacion"].dropna().astype(int).astype(str).unique().tolist())
-        dom_ctrl_opts = ["Todos", "GPS/Geocerca", "Secuencia", "Estadías", "Tiempos/Vel", "Sensor Puerta", "Interfaz/Ref"]
+        dom_ctrl_opts = ["Todos", "GPS/Geocerca", "Estadías", "Secuencia", "Tiempos/Vel", "Sensor Puerta", "Interfaz/Ref"]
         internos_s7_opts = ["Todos"] + sorted(
             df_day_audited["Interno"].dropna().astype(str).unique().tolist(),
             key=lambda x: (0, int(x)) if x.isdigit() else (1, x),
@@ -9071,94 +9068,154 @@ with tab7:
         if cd_s7_sel != "Todos":
             wms_gap_day = wms_gap_day[wms_gap_day["Operacion"].astype(int).astype(str) == str(cd_s7_sel)].copy()
 
-        # KPIs ejecutivos
-        tot_trips_d = int(df_s7_view["Id Viaje"].nunique())
-        bad_trips_set = set(df_s7_view[df_s7_view["_sev"] >= 1]["Id Viaje"].unique())
-        crit_trips_set = set(df_s7_view[df_s7_view["_sev"] == 2]["Id Viaje"].unique())
-        ok_trips_cnt = max(0, tot_trips_d - len(bad_trips_set))
-        pct_ok_trips_d = (ok_trips_cnt / tot_trips_d * 100) if tot_trips_d > 0 else 0.0
+        # =========================================================================
+        # KPIs EJECUTIVOS ORDENADOS DE LO MACRO AL DETALLE OPERATIVO
+        # =========================================================================
+        # 1. Macro: Contadores WMS Faltantes en TMS
+        wms_faltantes_d = int(len(wms_gap_day))
+        tda_wms_falt_d = int(wms_gap_day["Tiendas_WMS"].sum()) if not wms_gap_day.empty else 0
 
+        # 2. Viajes TMS Limpios (Operativos OK: CD Origen + Todas las Tiendas + Secuencia/Estadías críticas OK; retorno no es excluyente)
+        tot_trips_d = int(df_s7_view["Id Viaje"].nunique())
+        crit_trips_set = set(df_s7_view[df_s7_view["_sev"] == 2]["Id Viaje"].unique())
+        warn_only_trips_set = set(df_s7_view[df_s7_view["_sev"] == 1]["Id Viaje"].unique()) - crit_trips_set
+        clean_trips_cnt = max(0, tot_trips_d - len(crit_trips_set))
+        pct_clean_trips_d = (clean_trips_cnt / tot_trips_d * 100) if tot_trips_d > 0 else 0.0
+
+        # 3. Viajes Ciegos / Fallas Geozona
         trips_ciegos_d = int(df_s7_view[df_s7_view["Todos_Los_Hallazgos"].str.contains("Viaje Ciego", na=False)]["Id Viaje"].nunique())
         paradas_geo_d = int(df_s7_view["Todos_Los_Hallazgos"].str.contains("Falla Geozona|Sin Coordenadas", na=False).sum())
-        est_sec_d = int(df_s7_view["Dominios_Afectados"].str.contains("Estadías|Secuencia", na=False).sum())
-        vel_pta_d = int(df_s7_view["Dominios_Afectados"].str.contains("Tiempos/Vel|Sensor Puerta", na=False).sum())
-        wms_faltantes_d = int(len(wms_gap_day))
 
-        s7_k1, s7_k2, s7_k3, s7_k4, s7_k5 = st.columns(5)
+        # 4. Estadías y Secuencia (apertura clara por causa)
+        h_all_s = df_s7_view["Todos_Los_Hallazgos"]
+        n_inv_ord = int(h_all_s.str.contains("Orden Invertido", na=False).sum())
+        n_sin_cd = int(h_all_s.str.contains("Sin Estadía CD", na=False).sum())
+        n_est_tda = int(h_all_s.str.contains("Estadía Tienda|Estadía CD Muy Corta|Estadía CD Excesiva", na=False).sum())
+        n_sol_sal = int(h_all_s.str.contains("Solapamiento|Salida Anterior", na=False).sum())
+        est_sec_d = int(df_s7_view["Dominios_Afectados"].str.contains("Estadías|Secuencia", na=False).sum())
+
+        # 5. Velocidades, Retorno y Puerta (apertura clara por causa)
+        n_vel_anom = int(h_all_s.str.contains("Velocidad Irreal|Velocidad Muy Baja|KMS > 0|Tiempo > 0|Sin KMS", na=False).sum())
+        n_ret_anom = int(h_all_s.str.contains("Retorno", na=False).sum())
+        n_pta_anom = int(h_all_s.str.contains("Puerta", na=False).sum())
+        vel_pta_d = int(df_s7_view["Dominios_Afectados"].str.contains("Tiempos/Vel|Sensor Puerta", na=False).sum())
+
+        s7_k1, s7_k2, s7_k3, s7_k4, s7_k5 = st.columns([1.05, 1.15, 1.05, 1.25, 1.20])
         with s7_k1:
             st.markdown(
                 _kpi_card_html(
-                    "Viajes TMS 100% Limpios",
-                    f"{_fmt_int(ok_trips_cnt)} / {_fmt_int(tot_trips_d)}",
-                    f"{_fmt_pct(pct_ok_trips_d)} sin hallazgos",
-                    "#16a34a" if pct_ok_trips_d >= 80 else "#d97706",
-                    f"<b>{_fmt_int(len(crit_trips_set))}</b> viajes con falla crítica",
+                    "1. Contadores WMS Faltantes",
+                    _fmt_int(wms_faltantes_d),
+                    f"{_fmt_int(tda_wms_falt_d)} tiendas despachadas sin TMS",
+                    "#dc2626" if wms_faltantes_d > 0 else "#16a34a",
+                    "Despachados en AMREPA pero no ingresaron a UNIGIS",
                 ),
                 unsafe_allow_html=True,
             )
         with s7_k2:
             st.markdown(
                 _kpi_card_html(
-                    "Viajes Ciegos / Geozona",
-                    f"{_fmt_int(trips_ciegos_d)} v. / {_fmt_int(paradas_geo_d)} p.",
-                    f"{_fmt_int(trips_ciegos_d)} viajes ciegos · {_fmt_int(paradas_geo_d)} paradas geozona",
-                    "#dc2626" if (trips_ciegos_d + paradas_geo_d) > 0 else "#16a34a",
-                    "GPS satelital y polígonos TMS",
+                    "2. Viajes TMS Limpios (Base OK)",
+                    f"{_fmt_int(clean_trips_cnt)} / {_fmt_int(tot_trips_d)}",
+                    f"{_fmt_pct(pct_clean_trips_d)} aptos para estadística",
+                    "#16a34a" if pct_clean_trips_d >= 80 else "#d97706",
+                    f"<b>{_fmt_int(len(crit_trips_set))}</b> con falla crítica · <b>{_fmt_int(len(warn_only_trips_set))}</b> c/ adv. (retorno no excluye)",
                 ),
                 unsafe_allow_html=True,
             )
         with s7_k3:
             st.markdown(
                 _kpi_card_html(
-                    "Estadías y Secuencia",
-                    _fmt_int(est_sec_d),
-                    "Líneas con orden invertido, solape o tope",
-                    "#7c3aed" if est_sec_d > 0 else "#16a34a",
-                    "Tienda antes de CD, pisos/techos",
+                    "3. Viajes Ciegos / Geozona",
+                    f"{_fmt_int(trips_ciegos_d)} v. / {_fmt_int(paradas_geo_d)} p.",
+                    f"{_fmt_int(trips_ciegos_d)} viajes ciegos · {_fmt_int(paradas_geo_d)} paradas geozona",
+                    "#dc2626" if (trips_ciegos_d + paradas_geo_d) > 0 else "#16a34a",
+                    "Falla GPS satelital vs. polígono de tienda",
                 ),
                 unsafe_allow_html=True,
             )
         with s7_k4:
             st.markdown(
                 _kpi_card_html(
-                    "Velocidades y Puerta",
-                    _fmt_int(vel_pta_d),
-                    "Líneas con vel. irreal, sin retorno o puerta",
-                    "#d97706" if vel_pta_d > 0 else "#16a34a",
-                    "Tramos >120 km/h, KMS=0, sensor puerta",
+                    "4. Estadías y Secuencia",
+                    _fmt_int(est_sec_d),
+                    f"Inv. CD/Tda: <b>{n_inv_ord}</b> · Sin Est. CD: <b>{n_sin_cd}</b>",
+                    "#7c3aed" if est_sec_d > 0 else "#16a34a",
+                    f"Est. Tda/CD rango: <b>{n_est_tda}</b> · Solape/Sec.: <b>{n_sol_sal}</b>",
                 ),
                 unsafe_allow_html=True,
             )
         with s7_k5:
             st.markdown(
                 _kpi_card_html(
-                    "Contadores WMS Faltantes",
-                    _fmt_int(wms_faltantes_d),
-                    f"{_fmt_int(int(wms_gap_day['Tiendas_WMS'].sum()) if not wms_gap_day.empty else 0)} tiendas despachadas sin TMS",
-                    "#dc2626" if wms_faltantes_d > 0 else "#16a34a",
-                    "En AMREPA pero no ingresaron a UNIGIS",
+                    "5. Velocidades, Retorno y Puerta",
+                    _fmt_int(vel_pta_d),
+                    f"Vel./Tramo: <b>{n_vel_anom}</b> · Sin Retorno: <b>{n_ret_anom}</b>",
+                    "#d97706" if vel_pta_d > 0 else "#16a34a",
+                    f"Sensor Puerta Trasera anómalo: <b>{n_pta_anom}</b> líneas",
                 ),
                 unsafe_allow_html=True,
             )
 
         st.divider()
 
-        # 1. Desglose de TODAS las incidencias individuales (explotando multi-incidencias)
-        st.markdown("### 1. Pareto de Incidencias Detectadas y Plan de Acción por Responsable")
-        st.caption("Contabiliza **cada incidencia detectada** (incluso cuando un mismo viaje o parada acumula 2 o más hallazgos simultáneos).")
+        # =========================================================================
+        # 1. PARETO DE INCIDENCIAS ESTANDARIZADO (1 FILA POR INCIDENCIA, ORDENADO)
+        # =========================================================================
+        st.markdown("### 1. Pareto de Incidencias Detectadas y Plan de Acción")
+        st.caption(
+            "Cada barra y fila representa **1 tipo de incidencia única** (ordenada estrictamente de mayor a menor cantidad de viajes afectados). "
+            "Colores: **Rojo = Incongruencia crítica** (invalida el viaje/parada) · **Ámbar = Advertencia operativa** (no excluye el viaje)."
+        )
+
+        # Diccionario maestro unificado (1 sola acción y responsable por cada incidencia para evitar duplicar filas)
+        ACTION_MASTER = {
+            "Viaje Ciego (0% GPS)": ("🚨 Incongruencia", "Auditar equipo satelital / encendido GPS", "Proveedor Satelital / Flota"),
+            "Orden Invertido (Tienda antes de CD)": ("🚨 Incongruencia", "Adelantar activación viaje antes de salir del CD", "Tráfico / Sistemas CD"),
+            "Sin Estadía CD Origen": ("🚨 Incongruencia", "Adelantar activación viaje / revisar polígono CD", "Tráfico / Soporte TMS"),
+            "Falla Geozona Tienda": ("🚨 Incongruencia", "Revisar dibujo / ampliar radio Geozona Tienda", "Ingeniería / Soporte TMS"),
+            "Tienda Sin Coordenadas": ("🚨 Incongruencia", "Geolocalizar Tienda en maestro UNIGIS", "Ingeniería / Soporte TMS"),
+            "Estadía Tienda Muy Corta / Vacía": ("🚨 Incongruencia", "Verificar descarga / radio geocerca Tienda", "Tráfico / Ingeniería"),
+            "Estadía Tienda Excesiva": ("🚨 Incongruencia", "Auditar demora en descarga o falta de cierre", "Operación Tienda / Transporte"),
+            "Estadía CD Excesiva (>3 hs)": ("🚨 Incongruencia", "Verificar horario de despacho / guarda en predio", "Operación CD / Tráfico"),
+            "Solapamiento Horario": ("🚨 Incongruencia", "Revisar geozonas cercanas superpuestas", "Ingeniería / Soporte TMS"),
+            "Salida Anterior a Entrada": ("🚨 Incongruencia", "Auditar timestamps GPS del tramo", "Soporte TMS"),
+            "Velocidad Irreal (>120 km/h)": ("🚨 Incongruencia", "Revisar salto de posición GPS en el tramo", "Proveedor Satelital / TMS"),
+            "Ref Externa Inválida": ("🚨 Incongruencia", "Corregir formato Ref Externa en UNIGIS", "Soporte TMS"),
+            "Sin Dato Retorno ('...')": ("⚠️ Advertencia", "Verificar cierre en geocerca CD (no excluye viaje)", "Tráfico / Soporte TMS"),
+            "Activación Tarde (>5 km)": ("⚠️ Advertencia", "Sincronizar despacho WMS -> TMS antes de salida", "Tráfico / Sistemas CD"),
+            "Re-entrada a Geocerca (>1 visita)": ("⚠️ Advertencia", "Ajustar buffer/histéresis de geocerca Tienda", "Ingeniería / Soporte TMS"),
+            "Pérdida Parcial de GPS": ("⚠️ Advertencia", "Monitorear antena/equipo satelital de la unidad", "Proveedor Satelital / Flota"),
+            "Error en Finalización": ("⚠️ Advertencia", "Revisar cierre manual / geocerca CD", "Tráfico / Soporte TMS"),
+            "Estadía CD Muy Corta (<10m)": ("⚠️ Advertencia", "Verificar hora de activación vs. carga real", "Tráfico CD"),
+            "KMS > 0 Sin Tiempo en Viaje": ("⚠️ Advertencia", "Revisar cálculo de tiempo de tránsito en TMS", "Soporte TMS"),
+            "Tiempo > 0 Sin KMS Parada": ("⚠️ Advertencia", "Revisar odómetro GPS en el tramo", "Proveedor Satelital / TMS"),
+            "Velocidad Muy Baja (<3 km/h)": ("⚠️ Advertencia", "Verificar parada no declarada o congestión", "Tráfico / Transporte"),
+            "Viaje Sin KMS Totales": ("⚠️ Advertencia", "Verificar traza GPS del viaje en TMS", "Soporte TMS"),
+            "Inconsistencia KMS Paradas > Total": ("⚠️ Advertencia", "Revisar cálculo de distancias por tramo", "Soporte TMS"),
+            "Puerta Cierre < Apertura": ("⚠️ Advertencia", "Revisar calibración sensor magnético puerta", "Proveedor Satelital / Flota"),
+            "Puerta Abierta > Estadía": ("⚠️ Advertencia", "Verificar apertura en tránsito / geocerca chica", "Transporte / Ingeniería"),
+            "Apertura Puerta Antes de Llegar": ("⚠️ Advertencia", "Ampliar radio de geocerca de la Tienda", "Ingeniería / Soporte TMS"),
+            "Tienda Sin Bultos (0)": ("⚠️ Advertencia", "Verificar interfaz de bultos WMS -> TMS", "Soporte TMS / WMS"),
+            "Ref Externa Duplicada": ("⚠️ Advertencia", "Depurar viaje duplicado en TMS", "Soporte TMS"),
+            "Retorno Excesivo": ("⚠️ Advertencia", "Verificar demora en regreso o cierre tardío", "Tráfico / Transporte"),
+            "Velocidad Retorno Irreal": ("⚠️ Advertencia", "Revisar salto GPS o tiempo de retorno", "Soporte TMS"),
+        }
 
         inc_rows_exploded = []
         for row_e in df_s7_view[df_s7_view["_sev"] >= 1].to_dict(orient="records"):
             tags_e = [t.strip() for t in str(row_e.get("Todos_Los_Hallazgos", "")).split("|") if t.strip()]
-            accs_e = [a.strip() for a in str(row_e.get("Accion_Recomendada", "")).split("/") if a.strip()]
-            resps_e = [rp.strip() for rp in str(row_e.get("Area_Responsable", "")).split("/") if rp.strip()]
-            for idx_t, tg in enumerate(tags_e):
+            for tg in tags_e:
+                sev_lbl, acc_std, resp_std = ACTION_MASTER.get(
+                    tg,
+                    (row_e.get("Estado_Auditoria"), "Revisar registro en TMS", "Soporte TMS"),
+                )
                 inc_rows_exploded.append(
                     {
-                        "Severidad": row_e.get("Estado_Auditoria"),
+                        "Severidad": sev_lbl,
                         "Incidencia": tg,
-                        "Acción Recomendada": accs_e[min(idx_t, len(accs_e) - 1)] if accs_e else "",
-                        "Responsable": resps_e[min(idx_t, len(resps_e) - 1)] if resps_e else "",
+                        "Acción Recomendada": acc_std,
+                        "Responsable": resp_std,
                         "Id_Viaje": row_e.get("Id Viaje"),
                         "Interno": row_e.get("Interno"),
                         "Tienda": row_e.get("Tienda_Cod"),
@@ -9171,34 +9228,39 @@ with tab7:
                 df_exp_inc.groupby(["Severidad", "Incidencia", "Acción Recomendada", "Responsable"], as_index=False)
                 .agg(
                     Viajes=("Id_Viaje", "nunique"),
-                    Ocurrencias=("Id_Viaje", "count"),
+                    Líneas=("Id_Viaje", "count"),
                     Internos=("Interno", "nunique"),
                     Tiendas=("Tienda", lambda s: int(s.dropna().nunique())),
                 )
-                .sort_values(["Viajes", "Ocurrencias"], ascending=[False, False])
+                .sort_values(["Viajes", "Líneas", "Incidencia"], ascending=[False, False, True])
+                .reset_index(drop=True)
             )
+            # Para el grafico horizontal de Plotly: ordenar ascendente para que el mayor quede arriba de todo
+            hal_chart_df = hal_summary.sort_values(["Viajes", "Líneas", "Incidencia"], ascending=[True, True, False]).reset_index(drop=True)
+
             s7_c1, s7_c2 = st.columns([1.05, 1.45])
             with s7_c1:
                 fig_hal = go.Figure(
                     data=go.Bar(
-                        x=hal_summary["Viajes"][::-1],
-                        y=hal_summary["Incidencia"][::-1],
+                        x=hal_chart_df["Viajes"],
+                        y=hal_chart_df["Incidencia"],
                         orientation="h",
                         marker_color=[
                             "#dc2626" if e.startswith("🚨") else "#f59e0b"
-                            for e in hal_summary["Severidad"][::-1]
+                            for e in hal_chart_df["Severidad"]
                         ],
-                        text=hal_summary["Viajes"][::-1],
+                        text=hal_chart_df["Viajes"],
                         textposition="outside",
+                        hovertemplate="<b>%{y}</b><br>Viajes afectados: <b>%{x:,}</b><extra></extra>",
                     )
                 )
                 max_h_v = float(hal_summary["Viajes"].max()) if not hal_summary.empty else 10.0
                 fig_hal.update_layout(
-                    title="Viajes Afectados por Incidencia (Multi-hallazgo)",
-                    height=max(320, len(hal_summary) * 28 + 80),
+                    title="Pareto de Viajes Afectados (Ordenado de Mayor a Menor)",
+                    height=max(340, len(hal_summary) * 28 + 80),
                     margin=dict(l=10, r=45, t=38, b=15),
                     xaxis=dict(title="Viajes Únicos", range=[0, max_h_v * 1.22]),
-                    yaxis_title="",
+                    yaxis=dict(title="", categoryorder="array", categoryarray=hal_chart_df["Incidencia"].tolist()),
                 )
                 st.plotly_chart(fig_hal, use_container_width=True)
             with s7_c2:
@@ -9352,7 +9414,7 @@ with tab7:
             }
         )
 
-        # Sub-tablas accionables: Internos ciegos, Tiendas geozona, Contadores WMS faltantes
+        # Sub-tablas accionables
         internos_ciegos_df = (
             df_s7_view[df_s7_view["Todos_Los_Hallazgos"].str.contains("Viaje Ciego|Pérdida Parcial de GPS|Velocidad Irreal", na=False)]
             .groupby(["Operacion", "Interno", "Dominio", "Tipo_Vehiculo", "Satelital", "Transportista", "Hallazgo_Principal"], as_index=False)
@@ -9416,44 +9478,44 @@ with tab7:
 
         sub7_0, sub7_1, sub7_2, sub7_3, sub7_4 = st.tabs(
             [
+                f"🚨 Contadores WMS Faltantes ({len(wms_gap_show)})",
                 f"🚛 Resumen por Viaje ({len(trip_rollup_show):,})",
                 f"📋 Detalle Línea por Línea ({len(det_lines_show):,})",
                 f"📡 Internos GPS / Satelital ({len(internos_ciegos_df)})",
                 f"🗺️ Tiendas Geozona / Estadías ({len(tiendas_rev_df)})",
-                f"🚨 Contadores WMS Faltantes ({len(wms_gap_show)})",
             ]
         )
 
         with sub7_0:
+            st.caption("Contadores de transporte despachados en AMREPA (WMS) ese día que no ingresaron a UNIGIS (TMS).")
+            st.dataframe(wms_gap_show, use_container_width=True, hide_index=True)
+
+        with sub7_1:
             st.caption("1 fila por viaje (`Id Viaje`) consolidando **todas las incidencias**, dominios afectados, acciones y responsables.")
             st.dataframe(trip_rollup_show, use_container_width=True, hide_index=True)
 
-        with sub7_1:
+        with sub7_2:
             st.caption("Detalle completo parada por parada con `Cant. Incid.`, `Dominios`, `Todas las Incidencias de la Línea`, `Acciones Recomendadas` y `Responsable`.")
             st.dataframe(det_lines_show, use_container_width=True, hide_index=True)
 
-        with sub7_2:
+        with sub7_3:
             st.caption("Unidades con viajes ciegos, cortes de GPS o saltos de velocidad irreales en el día.")
             st.dataframe(internos_ciegos_df, use_container_width=True, hide_index=True)
 
-        with sub7_3:
+        with sub7_4:
             st.caption("Tiendas con falla de geocerca, sin coordenadas, re-entradas, solapamientos o estadías fuera de rango.")
             st.dataframe(tiendas_rev_df, use_container_width=True, hide_index=True)
-
-        with sub7_4:
-            st.caption("Contadores de transporte despachados en AMREPA (WMS) ese día que no ingresaron a UNIGIS (TMS).")
-            st.dataframe(wms_gap_show, use_container_width=True, hide_index=True)
 
         if st.button("⚙️ Preparar Auditoría Diaria Completa en Excel (.xlsx)", key="prep_xl_s7"):
             out_s7 = io.BytesIO()
             with pd.ExcelWriter(out_s7, engine="openpyxl") as writer:
+                wms_gap_show.to_excel(writer, sheet_name="1_Contadores_WMS_Faltantes", index=False)
                 if not hal_summary.empty:
-                    hal_summary.to_excel(writer, sheet_name="1_Pareto_Acciones", index=False)
-                trip_rollup_show.to_excel(writer, sheet_name="2_Resumen_x_Viaje", index=False)
-                det_lines_show.to_excel(writer, sheet_name="3_Detalle_Linea_x_Linea", index=False)
-                internos_ciegos_df.to_excel(writer, sheet_name="4_Internos_GPS", index=False)
-                tiendas_rev_df.to_excel(writer, sheet_name="5_Tiendas_Geozona_Estadias", index=False)
-                wms_gap_show.to_excel(writer, sheet_name="6_Contadores_WMS_Faltantes", index=False)
+                    hal_summary.to_excel(writer, sheet_name="2_Pareto_Acciones", index=False)
+                trip_rollup_show.to_excel(writer, sheet_name="3_Resumen_x_Viaje", index=False)
+                det_lines_show.to_excel(writer, sheet_name="4_Detalle_Linea_x_Linea", index=False)
+                internos_ciegos_df.to_excel(writer, sheet_name="5_Internos_GPS", index=False)
+                tiendas_rev_df.to_excel(writer, sheet_name="6_Tiendas_Geozona_Estadias", index=False)
                 for ws in writer.sheets.values():
                     if ws.max_row >= 1 and ws.max_column >= 1:
                         ws.auto_filter.ref = ws.dimensions
