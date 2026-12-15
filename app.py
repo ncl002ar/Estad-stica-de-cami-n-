@@ -233,7 +233,7 @@ def _build_nomina_lookup(nomina_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 44):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 45):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -2649,7 +2649,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v44")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v45")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -8609,8 +8609,8 @@ def _build_daily_audit_df_cached(df_day_u: pd.DataFrame) -> pd.DataFrame:
 
         # --- FILA RETORNO CD (cd_seq > 1) ---
         if tz == "CD - Carga" and cd_seq > 1:
-            t_ret = getattr(r, "Tiempo Retorno")
-            k_ret = getattr(r, "KMS Retorno_num")
+            t_ret = r.get("Tiempo Retorno", np.nan)
+            k_ret = r.get("KMS Retorno_num", np.nan)
             if obs_err:
                 _add_inc(
                     2,
