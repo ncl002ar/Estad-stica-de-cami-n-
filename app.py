@@ -233,7 +233,7 @@ def _build_nomina_lookup(nomina_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 43):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 44):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -2649,7 +2649,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v43")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v44")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -2678,7 +2678,7 @@ tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs(
     [
         "📊 1. Conciliación Macro (WMS vs. TMS)",
         "📍 2. Visitas GPS y Geocercas",
-        "🏪 3. Estadías y Productividad en Tienda",
+        "🏪 3. Estadías en Tienda",
         "🚛 4. Camiones",
         "🛣️ 5. Viajes",
         "📅 6. Jornadas y Rotación",
@@ -6486,6 +6486,14 @@ with tab5:
             "comparando **Solo Datos Reales** vs. **Base Estimada con Estadía CD Ajustable**."
         )
 
+        cat_v5_top_sel = st.radio(
+            "Filtrar Categoría de Viaje (actualiza todas las tarjetas, gráficos y rankings de esta solapa):",
+            options=["Todas", "Cercana", "Lejana"],
+            index=0,
+            horizontal=True,
+            key="s5_cat_top_radio",
+        )
+
         (
             usar_estadia_cd_ajust,
             cd_std_items,
@@ -6502,6 +6510,12 @@ with tab5:
         cd_std_map = dict(cd_std_items)
         med_std_fallback = float(np.mean(list(cd_std_map.values())))
 
+        trips_pre_s5_cat = (
+            trips_pre_filt[trips_pre_filt["Categoria"].fillna("Sin dato").astype(str) == cat_v5_top_sel].copy()
+            if cat_v5_top_sel != "Todas"
+            else trips_pre_filt
+        )
+
         (
             trips_eval_s5,
             viajes_ok_s5,
@@ -6511,7 +6525,7 @@ with tab5:
             jornadas_real_all,
             jornadas_ajust_all,
         ) = _get_s5_s6_evaluated_datasets(
-            trips_pre_filt,
+            trips_pre_s5_cat,
             usar_estadia_cd_ajust,
             cd_std_items,
             min_cd_j,
@@ -6647,13 +6661,7 @@ with tab5:
             key="s5_v_cds_sel",
         )
 
-        cat_v5_sel = st.radio(
-            "Filtrar Categoría de Viaje (Cercana vs. Lejana):",
-            options=["Todas", "Cercana", "Lejana"],
-            index=0,
-            horizontal=True,
-            key="s5_v_cat_radio",
-        )
+        cat_v5_sel = cat_v5_top_sel
 
         v_dim_map = {
             "Tipo de Viaje (1 / 2 / 3 / Rutas +3 tiendas)": "Tipo_Viaje",
@@ -7360,6 +7368,14 @@ with tab6:
             "el perfil objetivo del **Camión Modelo (Rotación 2)** y el **diagnóstico explicativo de por qué rotan 1 vez los camiones en Cercanas**."
         )
 
+        cat_j6_top_sel = st.radio(
+            "Filtrar Categoría de Viaje (actualiza todas las tarjetas, gráficos y análisis de esta solapa):",
+            options=["Todas", "Cercana", "Lejana"],
+            index=1,
+            horizontal=True,
+            key="s6_cat_top_radio",
+        )
+
         (
             usar_estadia_cd_ajust,
             cd_std_items,
@@ -7394,33 +7410,47 @@ with tab6:
             max_dur_j,
         )
 
+        # Aplicar filtro superior de Categoría en Tab 6 sobre jornadas
+        if cat_j6_top_sel != "Todas":
+            jornadas_real_s6 = jornadas_real_all[jornadas_real_all["Categoria_Jornada"] == cat_j6_top_sel].copy() if not jornadas_real_all.empty else pd.DataFrame()
+            jornadas_ajust_s6 = jornadas_ajust_all[jornadas_ajust_all["Categoria_Jornada"] == cat_j6_top_sel].copy() if not jornadas_ajust_all.empty else pd.DataFrame()
+            jornadas_clean_s6 = jornadas_clean_s5[jornadas_clean_s5["Categoria_Jornada"] == cat_j6_top_sel].copy() if not jornadas_clean_s5.empty else pd.DataFrame()
+            jornadas_all_s6 = jornadas_all[jornadas_all["Categoria_Jornada"] == cat_j6_top_sel].copy() if not jornadas_all.empty else pd.DataFrame()
+        else:
+            jornadas_real_s6 = jornadas_real_all
+            jornadas_ajust_s6 = jornadas_ajust_all
+            jornadas_clean_s6 = jornadas_clean_s5
+            jornadas_all_s6 = jornadas_all
+
         # KPIs superiores enfocados en Jornadas y Rotación
-        tot_j_s6 = int(len(jornadas_real_all))
-        ok_j_real = int(jornadas_real_all["Jornada_Limpia"].sum()) if not jornadas_real_all.empty else 0
-        ok_j_ajust = int(jornadas_ajust_all["Jornada_Limpia"].sum()) if not jornadas_ajust_all.empty else 0
+        tot_j_s6 = int(len(jornadas_real_s6))
+        ok_j_real = int(jornadas_real_s6["Jornada_Limpia"].sum()) if not jornadas_real_s6.empty else 0
+        ok_j_ajust = int(jornadas_ajust_s6["Jornada_Limpia"].sum()) if not jornadas_ajust_s6.empty else 0
         pct_j_real = (ok_j_real / tot_j_s6 * 100) if tot_j_s6 > 0 else 0.0
         pct_j_ajust = (ok_j_ajust / tot_j_s6 * 100) if tot_j_s6 > 0 else 0.0
         gain_j = ok_j_ajust - ok_j_real
 
-        ok_j_act = int(len(jornadas_clean_s5))
-        j_1v = jornadas_clean_s5[jornadas_clean_s5["Viajes_Plan_Dia"] == 1] if ok_j_act > 0 else pd.DataFrame()
-        j_2v = jornadas_clean_s5[jornadas_clean_s5["Viajes_Plan_Dia"] >= 2] if ok_j_act > 0 else pd.DataFrame()
+        ok_j_act = int(len(jornadas_clean_s6))
+        j_1v = jornadas_clean_s6[jornadas_clean_s6["Viajes_Plan_Dia"] == 1] if ok_j_act > 0 else pd.DataFrame()
+        j_2v = jornadas_clean_s6[jornadas_clean_s6["Viajes_Plan_Dia"] >= 2] if ok_j_act > 0 else pd.DataFrame()
 
         if ok_j_act > 0:
-            _m_apto_r2 = (jornadas_clean_s5["Categoria_Jornada"] == "Cercana") & (
-                ~jornadas_clean_s5["Detalle_Viajes_Dia"].fillna("").str.contains("Rutas", na=False)
+            _cat_r2_target = "Lejana" if cat_j6_top_sel == "Lejana" else "Cercana"
+            _m_apto_r2 = (jornadas_clean_s6["Categoria_Jornada"] == _cat_r2_target) & (
+                ~jornadas_clean_s6["Detalle_Viajes_Dia"].fillna("").str.contains("Rutas", na=False)
             )
-            j_apto_r2 = jornadas_clean_s5[_m_apto_r2].copy()
+            j_apto_r2 = jornadas_clean_s6[_m_apto_r2].copy()
             j_apto_r2_2v = int((j_apto_r2["Viajes_Plan_Dia"] >= 2).sum())
             j_apto_r2_1v = int((j_apto_r2["Viajes_Plan_Dia"] == 1).sum())
             pct_r2_apto = (j_apto_r2_2v / len(j_apto_r2) * 100) if len(j_apto_r2) > 0 else 0.0
         else:
+            _cat_r2_target = "Lejana" if cat_j6_top_sel == "Lejana" else "Cercana"
             j_apto_r2 = pd.DataFrame()
             j_apto_r2_2v = 0
             j_apto_r2_1v = 0
             pct_r2_apto = 0.0
 
-        med_j_tot = float(jornadas_clean_s5["Duracion_Jornada_hs"].median()) if ok_j_act > 0 else 0.0
+        med_j_tot = float(jornadas_clean_s6["Duracion_Jornada_hs"].median()) if ok_j_act > 0 else 0.0
         med_j_1v = float(j_1v["Duracion_Jornada_hs"].median()) if len(j_1v) > 0 else 0.0
         med_j_2v = float(j_2v["Duracion_Jornada_hs"].median()) if len(j_2v) > 0 else 0.0
         med_entre_v_min = float(j_2v["Entre_Vueltas_hs"].median() * 60.0) if len(j_2v) > 0 else 0.0
@@ -7441,11 +7471,11 @@ with tab6:
         with kj2:
             st.markdown(
                 _kpi_card_html(
-                    f"Rotación 2 en Cercanas ({modo_lbl_j})",
+                    f"Rotación 2 en {_cat_r2_target}s ({modo_lbl_j})",
                     _fmt_pct(pct_r2_apto),
                     f"Rotación 2: {_fmt_int(j_apto_r2_2v)} jorn. | Rotación 1: {_fmt_int(j_apto_r2_1v)} jorn.",
                     "#16a34a",
-                    f"Sobre <b>{_fmt_int(len(j_apto_r2))}</b> jornadas Cercanas (sin rutas)",
+                    f"Sobre <b>{_fmt_int(len(j_apto_r2))}</b> jornadas {_cat_r2_target}s (sin rutas)",
                 ),
                 unsafe_allow_html=True,
             )
@@ -7509,13 +7539,8 @@ with tab6:
 
             jr_c1, jr_c2 = st.columns([1.0, 1.35])
             with jr_c1:
-                cat_j_sel = st.radio(
-                    "Filtrar Categoría de Jornada:",
-                    options=["Todas", "Cercana", "Lejana"],
-                    index=1,
-                    horizontal=True,
-                    key="s6_j_cat_radio",
-                )
+                cat_j_sel = cat_j6_top_sel
+                st.info(f"Categoría activa: **{cat_j_sel}**")
             with jr_c2:
                 vlt_j_filter_sel = st.radio(
                     "Filtrar Rotación de Jornada:",
@@ -7855,13 +7880,7 @@ with tab6:
             j_rot2_base = j_rot2_base[~j_rot2_base["Detalle_Viajes_Dia"].str.contains("Rutas", na=False)].copy()
 
         if not v_rot2_base.empty and not j_rot2_base.empty:
-            cat_cm_sel = st.radio(
-                "Categoría de Viaje (Rotación 2):",
-                options=["Todas", "Cercana", "Lejana"],
-                index=1,
-                horizontal=True,
-                key="s6_cm_cat_radio",
-            )
+            cat_cm_sel = cat_j6_top_sel
 
             cm_c1, cm_c2 = st.columns([1.0, 1.1])
             cds_cm_opts = ["Todos (Consolidado)"] + sorted(v_rot2_base["Operacion"].dropna().astype(int).astype(str).unique().tolist())
@@ -8513,37 +8532,37 @@ def _build_daily_audit_df_cached(df_day_u: pd.DataFrame) -> pd.DataFrame:
         sev_l,
     ) = ([], [], [], [], [], [], [], [], [])
 
-    for r in df_d.itertuples(index=False):
-        vid = getattr(r, "Id Viaje")
-        tz = str(getattr(r, "Tipo de Zona") or "")
-        cd_seq = int(getattr(r, "cd_seq", 0) or 0)
-        ref_val = bool(getattr(r, "ref_valida", True))
-        al_dup = bool(getattr(r, "Alerta_Duplicado", False))
-        vis_ok = bool(getattr(r, "visita_efectiva", False))
-        obs_no_vis = bool(getattr(r, "obs_no_visitada", False))
-        obs_sin_c = bool(getattr(r, "obs_sin_coord", False))
-        obs_gps = bool(getattr(r, "obs_perdida_gps", False))
-        obs_act = bool(getattr(r, "obs_act_tarde", False))
-        obs_err = bool(getattr(r, "obs_err_fin", False))
-        cat_v = str(getattr(r, "Categoria") or "Cercana")
-        t_cod = str(getattr(r, "Tienda_Cod") or "")
+    for r in df_d.to_dict(orient="records"):
+        vid = r.get("Id Viaje")
+        tz = str(r.get("Tipo de Zona") or "")
+        cd_seq = int(r.get("cd_seq") or 0)
+        ref_val = bool(r.get("ref_valida", True))
+        al_dup = bool(r.get("Alerta_Duplicado", False))
+        vis_ok = bool(r.get("visita_efectiva", False))
+        obs_no_vis = bool(r.get("obs_no_visitada", False))
+        obs_sin_c = bool(r.get("obs_sin_coord", False))
+        obs_gps = bool(r.get("obs_perdida_gps", False))
+        obs_act = bool(r.get("obs_act_tarde", False))
+        obs_err = bool(r.get("obs_err_fin", False))
+        cat_v = str(r.get("Categoria") or "Cercana")
+        t_cod = str(r.get("Tienda_Cod") or "")
 
-        dt_ini = getattr(r, "dt_ini_real")
-        dt_fin = getattr(r, "dt_fin_real")
-        prev_fin = getattr(r, "_prev_fin")
-        prev_zona = str(getattr(r, "_prev_zona") or "")
-        est_min = getattr(r, "Tiempo de Estadia")
-        cant_vis = getattr(r, "Cantidad Visitas") if hasattr(r, "Cantidad Visitas") else np.nan
-        tv_min = getattr(r, "Tiempo en Viaje")
-        kms_p = getattr(r, "KMS Parada_num")
-        kms_tot_v = getattr(r, "KMS Total Viaje_num")
-        vel_rep = getattr(r, "Velocidad Real Calculada_num")
-        ord_z = getattr(r, "Orden Visita Zona")
-        dist_act = getattr(r, "Dist_Activacion_km")
-        dt_ap = getattr(r, "dt_apertura_puerta")
-        dt_ci = getattr(r, "dt_cierre_puerta")
-        min_puerta = getattr(r, "Minutos Apertura y Cierre_num") if hasattr(r, "Minutos Apertura y Cierre_num") else np.nan
-        bultos_n = getattr(r, "Total Bultos_num") if hasattr(r, "Total Bultos_num") else np.nan
+        dt_ini = r.get("dt_ini_real", pd.NaT)
+        dt_fin = r.get("dt_fin_real", pd.NaT)
+        prev_fin = r.get("_prev_fin", pd.NaT)
+        prev_zona = str(r.get("_prev_zona") or "")
+        est_min = r.get("Tiempo de Estadia", np.nan)
+        cant_vis = r.get("Cantidad Visitas", np.nan)
+        tv_min = r.get("Tiempo en Viaje", np.nan)
+        kms_p = r.get("KMS Parada_num", np.nan)
+        kms_tot_v = r.get("KMS Total Viaje_num", np.nan)
+        vel_rep = r.get("Velocidad Real Calculada_num", np.nan)
+        ord_z = r.get("Orden Visita Zona", np.nan)
+        dist_act = r.get("Dist_Activacion_km", np.nan)
+        dt_ap = r.get("dt_apertura_puerta", pd.NaT)
+        dt_ci = r.get("dt_cierre_puerta", pd.NaT)
+        min_puerta = r.get("Minutos Apertura y Cierre_num", np.nan)
+        bultos_n = r.get("Total Bultos_num", np.nan)
 
         v_vis_trip = int(st_vis_cnt.get(vid, 0))
         v_plan_trip = int(st_plan_cnt.get(vid, 0))
@@ -8564,7 +8583,7 @@ def _build_daily_audit_df_cached(df_day_u: pd.DataFrame) -> pd.DataFrame:
                 2,
                 "Interfaz/Ref",
                 "Ref Externa Inválida",
-                f"Ref '{getattr(r, 'Ref Externa Viaje')}' no respeta formato Operación - Contador",
+                f"Ref '{r.get('Ref Externa Viaje')}' no respeta formato Operación - Contador",
                 "Corregir Ref Externa en UNIGIS",
                 "Soporte TMS",
             )
@@ -9129,20 +9148,20 @@ with tab7:
         st.caption("Contabiliza **cada incidencia detectada** (incluso cuando un mismo viaje o parada acumula 2 o más hallazgos simultáneos).")
 
         inc_rows_exploded = []
-        for row_e in df_s7_view[df_s7_view["_sev"] >= 1].itertuples(index=False):
-            tags_e = [t.strip() for t in str(getattr(row_e, "Todos_Los_Hallazgos")).split("|") if t.strip()]
-            accs_e = [a.strip() for a in str(getattr(row_e, "Accion_Recomendada")).split("/") if a.strip()]
-            resps_e = [rp.strip() for rp in str(getattr(row_e, "Area_Responsable")).split("/") if rp.strip()]
+        for row_e in df_s7_view[df_s7_view["_sev"] >= 1].to_dict(orient="records"):
+            tags_e = [t.strip() for t in str(row_e.get("Todos_Los_Hallazgos", "")).split("|") if t.strip()]
+            accs_e = [a.strip() for a in str(row_e.get("Accion_Recomendada", "")).split("/") if a.strip()]
+            resps_e = [rp.strip() for rp in str(row_e.get("Area_Responsable", "")).split("/") if rp.strip()]
             for idx_t, tg in enumerate(tags_e):
                 inc_rows_exploded.append(
                     {
-                        "Severidad": getattr(row_e, "Estado_Auditoria"),
+                        "Severidad": row_e.get("Estado_Auditoria"),
                         "Incidencia": tg,
                         "Acción Recomendada": accs_e[min(idx_t, len(accs_e) - 1)] if accs_e else "",
                         "Responsable": resps_e[min(idx_t, len(resps_e) - 1)] if resps_e else "",
-                        "Id_Viaje": getattr(row_e, "Id Viaje"),
-                        "Interno": getattr(row_e, "Interno"),
-                        "Tienda": getattr(row_e, "Tienda_Cod"),
+                        "Id_Viaje": row_e.get("Id Viaje"),
+                        "Interno": row_e.get("Interno"),
+                        "Tienda": row_e.get("Tienda_Cod"),
                     }
                 )
 
