@@ -233,7 +233,7 @@ def _build_nomina_lookup(nomina_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 47):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, _schema_v: int = 48):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -2649,7 +2649,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v47")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v48")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -9016,11 +9016,12 @@ with tab7:
         wms_faltantes_d = int(len(wms_gap_day))
         tda_wms_falt_d = int(wms_gap_day["Tiendas_WMS"].sum()) if not wms_gap_day.empty else 0
 
-        # 2. Viajes TMS Limpios (Base OK: sin fallas críticas _sev == 2)
+        # 2. Viajes TMS Limpios (Partición MECE que suma exactamente 100% de tot_trips_d)
         tot_trips_d = int(df_s7_view["Id Viaje"].nunique())
         crit_trips_set = set(df_s7_view[df_s7_view["_sev"] == 2]["Id Viaje"].unique())
         warn_only_trips_set = set(df_s7_view[df_s7_view["_sev"] == 1]["Id Viaje"].unique()) - crit_trips_set
-        clean_trips_cnt = max(0, tot_trips_d - len(crit_trips_set))
+        pure_ok_trips_cnt = max(0, tot_trips_d - len(crit_trips_set) - len(warn_only_trips_set))
+        clean_trips_cnt = pure_ok_trips_cnt + len(warn_only_trips_set)
         pct_clean_trips_d = (clean_trips_cnt / tot_trips_d * 100) if tot_trips_d > 0 else 0.0
 
         # 3. Viajes Ciegos / Fallas Geozona
@@ -9035,19 +9036,19 @@ with tab7:
         n_sol_sal = int(h_all_s.str.contains("Solapamiento|Salida Anterior", na=False).sum())
         est_sec_d = int(df_s7_view["Dominios_Afectados"].str.contains("Estadías|Secuencia", na=False).sum())
 
-        # 5. Velocidades, Retorno y Sensor Puerta (Cobertura + Anomalías)
+        # 5. Velocidades, Retorno y Sensor Puerta (Cobertura + Anomalías exactas)
         st_vis_day = df_s7_view[df_s7_view["Tipo de Zona"].isin(["Tienda", "Sin zona"]) & df_s7_view["visita_efectiva"]]
         tot_vis_day_cnt = int(len(st_vis_day))
         sin_pta_cnt = int(st_vis_day["_sin_puerta"].sum()) if tot_vis_day_cnt > 0 else 0
         con_pta_cnt = max(0, tot_vis_day_cnt - sin_pta_cnt)
         pct_cob_pta_d = (con_pta_cnt / tot_vis_day_cnt * 100) if tot_vis_day_cnt > 0 else 0.0
 
-        n_vel_anom = int(h_all_s.str.contains("Velocidad Irreal|Velocidad Muy Baja|KMS > 0|Tiempo > 0|Sin KMS", na=False).sum())
+        n_vel_anom = int(h_all_s.str.contains("Velocidad Irreal|Velocidad Muy Baja|KMS > 0|Tiempo > 0|Sin KMS|Inconsistencia KMS", na=False).sum())
         n_ret_anom = int(h_all_s.str.contains("Retorno", na=False).sum())
         n_pta_anom = int(h_all_s.str.contains("Puerta Cierre|Puerta Abierta|Apertura Puerta", na=False).sum())
-        vel_pta_d = int(df_s7_view["Dominios_Afectados"].str.contains("Tiempos/Vel", na=False).sum()) + n_pta_anom
+        vel_ret_pta_anom_tot = n_vel_anom + n_ret_anom + n_pta_anom
 
-        s7_k1, s7_k2, s7_k3, s7_k4, s7_k5 = st.columns([1.05, 1.15, 1.05, 1.25, 1.25])
+        s7_k1, s7_k2, s7_k3, s7_k4, s7_k5 = st.columns([1.05, 1.25, 1.05, 1.20, 1.25])
         with s7_k1:
             st.markdown(
                 _kpi_card_html(
@@ -9066,7 +9067,7 @@ with tab7:
                     f"{_fmt_int(clean_trips_cnt)} / {_fmt_int(tot_trips_d)}",
                     f"{_fmt_pct(pct_clean_trips_d)} aptos para estadística",
                     "#16a34a" if pct_clean_trips_d >= 80 else "#d97706",
-                    f"<b>{_fmt_int(len(crit_trips_set))}</b> c/ falla crítica · <b>{_fmt_int(len(warn_only_trips_set))}</b> c/ adv. (retorno no excluye)",
+                    f"<b>{_fmt_int(pure_ok_trips_cnt)}</b> 100% OK + <b>{_fmt_int(len(warn_only_trips_set))}</b> c/ adv. | <b>{_fmt_int(len(crit_trips_set))}</b> crítica",
                 ),
                 unsafe_allow_html=True,
             )
@@ -9096,10 +9097,10 @@ with tab7:
             st.markdown(
                 _kpi_card_html(
                     "5. Velocidades, Retorno y Puerta",
-                    _fmt_int(vel_pta_d),
-                    f"Vel./Tramo: <b>{n_vel_anom}</b> · Sin Retorno: <b>{n_ret_anom}</b>",
-                    "#d97706" if vel_pta_d > 0 else "#16a34a",
-                    f"Puerta: <b>{con_pta_cnt}/{tot_vis_day_cnt}</b> con dato ({pct_cob_pta_d:.0f}%) · <b>{n_pta_anom}</b> anóm.",
+                    _fmt_int(vel_ret_pta_anom_tot),
+                    f"Vel./KMS: <b>{n_vel_anom}</b> · Sin Retorno: <b>{n_ret_anom}</b> · Pta. Anóm.: <b>{n_pta_anom}</b>",
+                    "#d97706" if vel_ret_pta_anom_tot > 0 else "#16a34a",
+                    f"Sensor Puerta con dato: <b>{con_pta_cnt}/{tot_vis_day_cnt}</b> tiendas ({pct_cob_pta_d:.0f}%)",
                 ),
                 unsafe_allow_html=True,
             )
