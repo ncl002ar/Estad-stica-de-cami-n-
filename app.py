@@ -269,7 +269,7 @@ def _build_zona_lookup(zona_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, _schema_v: int = 52):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, _schema_v: int = 53):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -2700,7 +2700,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v52")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v53")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -5118,16 +5118,26 @@ with tab3:
                 },
             )
 
-            st.markdown("#### 📋 Detalle Operativo de Estadías (Tienda · Camión · Fecha · Estadía · Localidad · Provincia)")
+            st.markdown("#### 📋 Tabla Detalle de Estadías por Tienda - Interno")
             df_det_s3 = df_plot_s3.copy()
-            det_c1, det_c2, det_c3, det_c4, det_c5 = st.columns([1.0, 0.85, 0.85, 1.0, 1.0])
+            df_det_s3["Fecha"] = df_det_s3["Fecha_Reparto"].dt.strftime("%d/%m/%y").fillna("")
+
+            det_c0, det_c1, det_c2, det_c3, det_c4, det_c5 = st.columns([0.9, 0.95, 0.78, 0.78, 0.95, 1.0])
+            fechas_det_opts = ["Todas"] + sorted(
+                [f for f in df_det_s3["Fecha"].unique().tolist() if f],
+                key=lambda x: pd.to_datetime(x, format="%d/%m/%y", errors="coerce"),
+                reverse=True,
+            )
+            with det_c0:
+                fecha_det_sel = st.selectbox("Fecha:", options=fechas_det_opts, index=0, key="s3_det_fecha_sel")
             with det_c1:
-                rng_det_sel = st.selectbox(
-                    "Rango de Estadía:",
-                    options=["Todos"] + r_labels,
-                    index=0,
-                    key="s3_det_rng_sel",
-                )
+                rng_det_sel = st.selectbox("Rango:", options=["Todos"] + r_labels, index=0, key="s3_det_rng_sel")
+
+            if fecha_det_sel != "Todas":
+                df_det_s3 = df_det_s3[df_det_s3["Fecha"] == fecha_det_sel].copy()
+            if rng_det_sel != "Todos":
+                df_det_s3 = df_det_s3[df_det_s3["Rango_Estadia"] == rng_det_sel].copy()
+
             tda_det_opts = ["Todas"] + sorted(
                 [t for t in df_det_s3["Tienda_Cod"].dropna().astype(str).unique().tolist() if t and t != "nan"],
                 key=lambda x: (0, int(x)) if x.isdigit() else (1, x),
@@ -5139,65 +5149,86 @@ with tab3:
             prov_det_opts = ["Todas"] + sorted(
                 [p for p in df_det_s3["Provincia"].dropna().astype(str).unique().tolist() if p and p != "nan"]
             )
-            loc_det_opts = ["Todas"] + sorted(
-                [l for l in df_det_s3["Localidad"].dropna().astype(str).unique().tolist() if l and l != "nan"]
-            )
             with det_c2:
                 tda_det_sel = st.selectbox("Tienda:", options=tda_det_opts, index=0, key="s3_det_tda_sel")
             with det_c3:
                 int_det_sel = st.selectbox("Interno:", options=int_det_opts, index=0, key="s3_det_int_sel")
             with det_c4:
                 prov_det_sel = st.selectbox("Provincia:", options=prov_det_opts, index=0, key="s3_det_prov_sel")
+
+            # Filtro en cascada: si se elige una Provincia (ej. CAPITAL FEDERAL), Localidad solo muestra las de esa provincia
+            if prov_det_sel != "Todas":
+                df_det_s3 = df_det_s3[df_det_s3["Provincia"].astype(str) == str(prov_det_sel)].copy()
+            loc_det_opts = ["Todas"] + sorted(
+                [l for l in df_det_s3["Localidad"].dropna().astype(str).unique().tolist() if l and l != "nan"]
+            )
             with det_c5:
                 loc_det_sel = st.selectbox("Localidad:", options=loc_det_opts, index=0, key="s3_det_loc_sel")
 
-            if rng_det_sel != "Todos":
-                df_det_s3 = df_det_s3[df_det_s3["Rango_Estadia"] == rng_det_sel].copy()
             if tda_det_sel != "Todas":
                 df_det_s3 = df_det_s3[df_det_s3["Tienda_Cod"].astype(str) == str(tda_det_sel)].copy()
             if int_det_sel != "Todos":
                 df_det_s3 = df_det_s3[df_det_s3["Interno"].astype(str) == str(int_det_sel)].copy()
-            if prov_det_sel != "Todas":
-                df_det_s3 = df_det_s3[df_det_s3["Provincia"].astype(str) == str(prov_det_sel)].copy()
             if loc_det_sel != "Todas":
                 df_det_s3 = df_det_s3[df_det_s3["Localidad"].astype(str) == str(loc_det_sel)].copy()
 
-            df_det_s3["Fecha"] = df_det_s3["Fecha_Reparto"].dt.strftime("%d/%m/%y").fillna("")
             df_det_s3["CD"] = df_det_s3["Operacion"].astype(str).str.replace("^CD ", "", regex=True)
             df_det_s3["Estadía (m)"] = df_det_s3["Tiempo de Estadia"].round(0)
-            df_det_s3["Entrada"] = df_det_s3["dt_ini_real"].dt.strftime("%H:%M").fillna("—")
-            df_det_s3["Salida"] = df_det_s3["dt_fin_real"].dt.strftime("%H:%M").fillna("—")
+            df_det_s3["Ent."] = df_det_s3["dt_ini_real"].dt.strftime("%H:%M").fillna("—")
+            df_det_s3["Sal."] = df_det_s3["dt_fin_real"].dt.strftime("%H:%M").fillna("—")
+
+            # Desglose de Sensor de Puerta y tiempos muertos (en minutos) en la misma tabla unificada
+            if "dt_apertura_puerta" in df_det_s3.columns and "dt_cierre_puerta" in df_det_s3.columns:
+                _esp_d = (df_det_s3["dt_apertura_puerta"] - df_det_s3["dt_ini_real"]).dt.total_seconds() / 60.0
+                _desc_d = (df_det_s3["dt_cierre_puerta"] - df_det_s3["dt_apertura_puerta"]).dt.total_seconds() / 60.0
+                _egr_d = (df_det_s3["dt_fin_real"] - df_det_s3["dt_cierre_puerta"]).dt.total_seconds() / 60.0
+                _ok_p = (
+                    df_det_s3["dt_apertura_puerta"].notna()
+                    & df_det_s3["dt_cierre_puerta"].notna()
+                    & (_desc_d >= 2.0)
+                    & (_esp_d >= -2.0)
+                    & (_egr_d >= -2.0)
+                )
+                df_det_s3["Espera (m)"] = np.where(_ok_p, _esp_d.clip(lower=0.0).round(0), np.nan)
+                df_det_s3["Desc. (m)"] = np.where(_ok_p, _desc_d.round(0), np.nan)
+                df_det_s3["Egreso (m)"] = np.where(_ok_p, _egr_d.clip(lower=0.0).round(0), np.nan)
+            else:
+                df_det_s3["Espera (m)"] = np.nan
+                df_det_s3["Desc. (m)"] = np.nan
+                df_det_s3["Egreso (m)"] = np.nan
+
             cols_det_show_s3 = [
                 "Fecha", "CD", "Tienda_Cod", "Localidad", "Provincia", "Interno",
-                "Tipo_Vehiculo", "Tipo_Viaje", "Categoria", "Estadía (m)",
-                "Entrada", "Salida", "Rango_Estadia",
+                "Tipo_Vehiculo", "Tipo_Viaje", "Estadía (m)",
+                "Ent.", "Espera (m)", "Desc. (m)", "Egreso (m)", "Sal.", "Rango_Estadia",
             ]
             cols_det_show_s3 = [c for c in cols_det_show_s3 if c in df_det_s3.columns]
-            st.caption(f"Mostrando **{len(df_det_s3):,}** estadías (ordenadas de mayor a menor duración).")
+            st.caption(f"Mostrando **{len(df_det_s3):,}** estadías (ordenadas de mayor a menor duración). *Espera = Llegada→Apertura puerta · Desc. = Apertura→Cierre · Egreso = Cierre→Salida.*")
             st.dataframe(
                 df_det_s3[cols_det_show_s3].sort_values("Estadía (m)", ascending=False).head(3000).rename(columns={
                     "Tienda_Cod": "Tienda",
                     "Tipo_Vehiculo": "Camión",
                     "Tipo_Viaje": "Viaje",
-                    "Categoria": "Cat.",
                     "Rango_Estadia": "Rango",
                 }),
                 use_container_width=True,
                 hide_index=True,
                 column_config={
-                    "Fecha": st.column_config.TextColumn("Fecha", width="small"),
-                    "CD": st.column_config.TextColumn("CD", width="small"),
-                    "Tienda": st.column_config.TextColumn("Tienda", width="small"),
-                    "Localidad": st.column_config.TextColumn("Localidad", width="medium"),
-                    "Provincia": st.column_config.TextColumn("Provincia", width="medium"),
-                    "Interno": st.column_config.TextColumn("Interno", width="small"),
-                    "Camión": st.column_config.TextColumn("Camión", width="small"),
-                    "Viaje": st.column_config.TextColumn("Viaje", width="small"),
-                    "Cat.": st.column_config.TextColumn("Cat.", width="small"),
-                    "Estadía (m)": st.column_config.NumberColumn("Estadía (m)", format="%d", width="small"),
-                    "Entrada": st.column_config.TextColumn("Entrada", width="small"),
-                    "Salida": st.column_config.TextColumn("Salida", width="small"),
-                    "Rango": st.column_config.TextColumn("Rango", width="small"),
+                    "Fecha": st.column_config.TextColumn("Fecha", width=68),
+                    "CD": st.column_config.TextColumn("CD", width=46),
+                    "Tienda": st.column_config.TextColumn("Tda", width=52),
+                    "Localidad": st.column_config.TextColumn("Localidad", width=115),
+                    "Provincia": st.column_config.TextColumn("Provincia", width=105),
+                    "Interno": st.column_config.TextColumn("Int.", width=50),
+                    "Camión": st.column_config.TextColumn("Camión", width=72),
+                    "Viaje": st.column_config.TextColumn("Viaje", width=88),
+                    "Estadía (m)": st.column_config.NumberColumn("Est.(m)", format="%d", width=62),
+                    "Ent.": st.column_config.TextColumn("Ent.", width=52),
+                    "Espera (m)": st.column_config.NumberColumn("Esp.(m)", format="%d", width=60),
+                    "Desc. (m)": st.column_config.NumberColumn("Desc.(m)", format="%d", width=65),
+                    "Egreso (m)": st.column_config.NumberColumn("Egr.(m)", format="%d", width=60),
+                    "Sal.": st.column_config.TextColumn("Sal.", width=52),
+                    "Rango": st.column_config.TextColumn("Rango", width=95),
                 },
             )
 
@@ -5228,6 +5259,27 @@ with tab3:
                         "Desglose operativo sobre las tiendas limpias con sensor de puerta válido (timestamps de puerta en **hora local Argentina** "
                         "y filtrando aperturas de prueba `< 2 min`)."
                     )
+                    dp_cds_opts = sorted(st_door_ok["Operacion"].dropna().astype(int).astype(str).unique().tolist())
+                    dp_qf0, dp_qf1, dp_qf2 = st.columns([1.0, 1.75, 0.9])
+                    with dp_qf0:
+                        dp_cds_ms = st.multiselect("CD(s) puerta:", options=dp_cds_opts, default=[], placeholder="Todos los CDs", key="s3_dp_cds_ms")
+                    with dp_qf1:
+                        dp_tv_sel = st.radio(
+                            "Tipo de Viaje (puerta):",
+                            options=["Todos", "1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas"],
+                            index=0,
+                            horizontal=True,
+                            key="s3_dp_tv_radio",
+                        )
+                    with dp_qf2:
+                        dp_cat_sel = st.radio(
+                            "Categoría (puerta):",
+                            options=["Todas", "Cercana", "Lejana"],
+                            index=0,
+                            horizontal=True,
+                            key="s3_dp_cat_radio",
+                        )
+
                     dp_c1, dp_c2, dp_c3 = st.columns([1.15, 1.2, 0.7])
                     with dp_c1:
                         dp_dim_map = {
@@ -5262,6 +5314,16 @@ with tab3:
 
                     df_d_grp = st_door_ok.copy()
                     df_d_tot_grp = st_clean_s3.copy()
+                    if dp_cds_ms:
+                        _dp_cd_set = set(str(x) for x in dp_cds_ms)
+                        df_d_grp = df_d_grp[df_d_grp["Operacion"].astype(int).astype(str).isin(_dp_cd_set)].copy()
+                        df_d_tot_grp = df_d_tot_grp[df_d_tot_grp["Operacion"].astype(int).astype(str).isin(_dp_cd_set)].copy()
+                    if dp_tv_sel != "Todos":
+                        df_d_grp = df_d_grp[df_d_grp["Tipo_Viaje"] == dp_tv_sel].copy()
+                        df_d_tot_grp = df_d_tot_grp[df_d_tot_grp["Tipo_Viaje"] == dp_tv_sel].copy()
+                    if dp_cat_sel != "Todas":
+                        df_d_grp = df_d_grp[df_d_grp["Categoria"] == dp_cat_sel].copy()
+                        df_d_tot_grp = df_d_tot_grp[df_d_tot_grp["Categoria"] == dp_cat_sel].copy()
                     if dp_col == "Operacion":
                         df_d_grp[dp_col] = "CD " + df_d_grp[dp_col].astype(str)
                         df_d_tot_grp[dp_col] = "CD " + df_d_tot_grp[dp_col].astype(str)
@@ -5450,6 +5512,67 @@ with tab3:
                         )
                 else:
                     st.info("No hay registros válidos de sensor de puerta trasera para los filtros activos.")
+
+            st.divider()
+            st.markdown("### 3. Franjas Horarias de Recepción en Tiendas (Hora de Entrada vs. Estadía)")
+            st.caption(
+                "Identifica a qué **hora de entrada a zona** se concentran las mayores demoras por **Localidad** "
+                "(ideal para definir ventanas horarias y saber si conviene despachar a Palermo, Flores, etc. a las 08:00 hs o más tarde)."
+            )
+            if not df_plot_s3.empty and "dt_ini_real" in df_plot_s3.columns:
+                df_frj = df_plot_s3[df_plot_s3["dt_ini_real"].notna()].copy()
+                df_frj["Hora_Entrada"] = df_frj["dt_ini_real"].dt.hour
+                frj_c1, frj_c2 = st.columns([1.1, 1.0])
+                with frj_c1:
+                    frj_dim_lbl = st.radio(
+                        "Ver franjas horarias por:",
+                        options=["Localidad (Top 15)", "Operación (CD)", "Tipo de Viaje"],
+                        index=0,
+                        horizontal=True,
+                        key="s3_frj_dim_radio",
+                    )
+                with frj_c2:
+                    frj_met_lbl = st.radio(
+                        "Métrica del mapa de calor:",
+                        options=["Mediana Estadía (min)", "Cantidad de Visitas"],
+                        index=0,
+                        horizontal=True,
+                        key="s3_frj_met_radio",
+                    )
+                frj_col = "Localidad" if frj_dim_lbl.startswith("Localidad") else ("Operacion" if frj_dim_lbl.startswith("Operación") else "Tipo_Viaje")
+                if frj_col == "Localidad":
+                    top_l_f = df_frj["Localidad"].value_counts().head(15).index.tolist()
+                    df_frj = df_frj[df_frj["Localidad"].isin(top_l_f)].copy()
+                elif frj_col == "Operacion":
+                    df_frj["Operacion"] = "CD " + df_frj["Operacion"].astype(str)
+
+                piv_frj_med = df_frj.pivot_table(index=frj_col, columns="Hora_Entrada", values="Tiempo de Estadia", aggfunc="median").round(0)
+                piv_frj_cnt = df_frj.pivot_table(index=frj_col, columns="Hora_Entrada", values="Tiempo de Estadia", aggfunc="count").fillna(0).astype(int)
+                z_mat = piv_frj_med.values if frj_met_lbl.startswith("Mediana") else piv_frj_cnt.values
+                x_hrs = [f"{int(h):02d}h" for h in piv_frj_med.columns]
+                txt_frj = np.where(piv_frj_med.notna(), np.where(frj_met_lbl.startswith("Mediana"), piv_frj_med.map(lambda v: f"{int(v)}m" if pd.notna(v) else ""), piv_frj_cnt.map(lambda v: f"{int(v)}" if v > 0 else "")), "")
+                fig_frj = go.Figure(
+                    data=go.Heatmap(
+                        z=z_mat,
+                        x=x_hrs,
+                        y=piv_frj_med.index.tolist(),
+                        text=txt_frj,
+                        texttemplate="%{text}",
+                        textfont=dict(size=10),
+                        xgap=2,
+                        ygap=2,
+                        colorscale="RdYlGn_r" if frj_met_lbl.startswith("Mediana") else "Blues",
+                        colorbar=dict(title="Min" if frj_met_lbl.startswith("Mediana") else "Visitas"),
+                        hovertemplate="<b>%{y} — %{x}</b><br>Valor: <b>%{z:.0f}</b><extra></extra>",
+                    )
+                )
+                fig_frj.update_layout(
+                    height=max(320, len(piv_frj_med.index) * 28 + 90),
+                    margin=dict(l=20, r=20, t=30, b=20),
+                    xaxis_title="Hora de Entrada a Zona",
+                    yaxis_title="",
+                )
+                st.plotly_chart(fig_frj, use_container_width=True)
 
             st.session_state["_s3_seg_summary"] = df_seg_summary
 
