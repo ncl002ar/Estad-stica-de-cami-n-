@@ -269,7 +269,7 @@ def _build_zona_lookup(zona_bytes: bytes | None) -> pd.DataFrame:
     return out
 
 
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, _schema_v: int = 49):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, _schema_v: int = 50):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -2700,7 +2700,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v49")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v50")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -4505,73 +4505,15 @@ with tab3:
             "Filtrable por Período en el menú lateral y con apertura temporal o por Tienda puntual."
         )
 
-        with st.expander("🎛️ Parámetros de Integridad Estadística de Estadías (Ajustables)", expanded=False):
-            with st.form("form_params_s3", border=False):
-                sc1, sc2, sc3, sc4 = st.columns(4)
-                with sc1:
-                    min_est_directo = st.number_input(
-                        "Piso mín. 1 tienda:",
-                        min_value=5,
-                        max_value=60,
-                        value=15,
-                        step=5,
-                        help="Un viaje exclusivo no puede durar <15 min en tienda (default: 15 min).",
-                        key="s3_min_dir",
-                    )
-                    min_est_comp = st.number_input(
-                        "Piso mín. 2 tiendas:",
-                        min_value=5,
-                        max_value=45,
-                        value=10,
-                        step=1,
-                        help="Piso mínimo para viajes de 2 tiendas (default: 10 min).",
-                        key="s3_min_comp",
-                    )
-                with sc2:
-                    min_est_rutas = st.number_input(
-                        "Piso mín. Rutas +3 tiendas:",
-                        min_value=1,
-                        max_value=30,
-                        value=5,
-                        step=1,
-                        help="Piso mínimo para repartos capilares de 3+ tiendas (default: 5 min).",
-                        key="s3_min_rutas",
-                    )
-                    min_min100b_phys = 0.0
-                with sc3:
-                    max_est_cerc = st.number_input(
-                        "Techo máx. 1 tienda Cercana (min):",
-                        min_value=120,
-                        max_value=720,
-                        value=240,
-                        step=30,
-                        help="Compartido aplica 75% de este techo (180m) y Rutas aplica 62,5% (150m).",
-                        key="s3_max_cerc",
-                    )
-                    max_est_lej = st.number_input(
-                        "Techo máx. 1 tienda Lejana (min):",
-                        min_value=180,
-                        max_value=960,
-                        value=360,
-                        step=30,
-                        help="Compartido Lejana aplica 300m y Rutas Lejana aplica 240m.",
-                        key="s3_max_lej",
-                    )
-                with sc4:
-                    st.write("")
-                    excl_solape_s3 = st.checkbox(
-                        "Excluir solapamiento horario",
-                        value=True,
-                        help="Descarta tiendas cuya hora de entrada ocurre antes de salir de la tienda anterior.",
-                        key="s3_excl_solape",
-                    )
-                    bigotes_tukey_s3 = st.checkbox(
-                        "Bigotes estadísticos Tukey (Q1/Q3 ± 1.5·IQR)",
-                        value=True,
-                        help="Evita que 1 caso extremo estire la línea del bigote hasta el techo; desmarcalo para ver Mín–Máx completo.",
-                        key="s3_tukey",
-                    )
-                st.form_submit_button("✅ Aplicar parámetros de limpieza")
+        # Limpieza estadística automática (estándar operativo fijo)
+        min_est_directo = 15
+        min_est_comp = 10
+        min_est_rutas = 5
+        min_min100b_phys = 0.0
+        max_est_cerc = 240
+        max_est_lej = 360
+        excl_solape_s3 = True
+        bigotes_tukey_s3 = True
 
         # Construccion cacheada de la Base Limpia de Estadias en Tienda
         st_clean_s3, clean_stats_s3 = _clean_estadias_cached(
@@ -4711,17 +4653,12 @@ with tab3:
         # -------------------------------------------------------------------------
         @_ui_fragment
         def _render_s3_boxplot_fragment():
-            st.markdown("### 1. Estadías por Rangos de Duración y Mediana (Vista Ejecutiva)")
+            st.markdown("### 1. Estadías por Rangos de Duración y Mediana")
 
             dim_map_s3 = {
                 "Tipo de Viaje (1 / 2 / 3 / Rutas +3 tiendas)": "Tipo_Viaje",
                 "Operación (CD)": "Operacion",
-                "Región (Zona Sup.)": "Region",
-                "Provincia (Zona Sup.)": "Provincia",
                 "Localidad (Top 15 con más paradas)": "Localidad",
-                "CR (Zona Sup.)": "CR",
-                "Formato Tienda (Zona Sup.)": "Formato",
-                "Gestión (COFO / COCO / FOFO)": "Gestion",
                 "Tipo de Vehículo (Nómina)": "Tipo_Vehiculo",
                 "Categoría (Cercana vs. Lejana)": "Categoria",
                 "Orden de Entrega en Ruta": "Orden_Parada_Grupo",
@@ -4738,12 +4675,24 @@ with tab3:
                 "Operación (CD)": "Operacion",
             }
 
-            # Filtros rápidos para jugar con Directo vs. Compartido y Categoría
-            qf_c1, qf_c2, qf_c3 = st.columns([1.45, 1.0, 0.9])
+            # Filtros rápidos: CD, Tipo de Viaje (4 tipos estándar), Categoría y modo de barras
+            cds_s3_quick_opts = ["Todos"] + (
+                sorted(st_clean_s3["Operacion"].dropna().astype(int).astype(str).unique().tolist())
+                if not st_clean_s3.empty
+                else []
+            )
+            qf_c0, qf_c1, qf_c2, qf_c3 = st.columns([0.7, 1.85, 0.9, 0.85])
+            with qf_c0:
+                cd_filt_s3 = st.selectbox(
+                    "CD:",
+                    options=cds_s3_quick_opts,
+                    index=0,
+                    key="s3_cd_quick_sel",
+                )
             with qf_c1:
                 tipo_viaje_filt_s3 = st.radio(
                     "Filtrar Tipo de Viaje:",
-                    options=["Todos", "Directo (1 tienda)", "Compartido (2-3 tiendas)", "Rutas +3 tiendas"],
+                    options=["Todos", "1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas"],
                     index=0,
                     horizontal=True,
                     key="s3_tv_quick_radio",
@@ -4797,16 +4746,13 @@ with tab3:
             df_plot_s3 = st_clean_s3.copy()
             df_tot_plot_s3 = dq_stores_filt.copy()
 
-            # Aplicar filtros rápidos (Directo vs Compartido, Categoría)
-            if tipo_viaje_filt_s3 == "Directo (1 tienda)":
-                df_plot_s3 = df_plot_s3[df_plot_s3["Tipo_Viaje"] == "1 tienda"].copy()
-                df_tot_plot_s3 = df_tot_plot_s3[df_tot_plot_s3["Tipo_Viaje"] == "1 tienda"].copy()
-            elif tipo_viaje_filt_s3 == "Compartido (2-3 tiendas)":
-                df_plot_s3 = df_plot_s3[df_plot_s3["Tipo_Viaje"].isin(["2 tiendas", "3 tiendas"])].copy()
-                df_tot_plot_s3 = df_tot_plot_s3[df_tot_plot_s3["Tipo_Viaje"].isin(["2 tiendas", "3 tiendas"])].copy()
-            elif tipo_viaje_filt_s3 == "Rutas +3 tiendas":
-                df_plot_s3 = df_plot_s3[df_plot_s3["Tipo_Viaje"] == "Rutas +3 tiendas"].copy()
-                df_tot_plot_s3 = df_tot_plot_s3[df_tot_plot_s3["Tipo_Viaje"] == "Rutas +3 tiendas"].copy()
+            # Aplicar filtros rápidos (CD, Tipo de Viaje, Categoría)
+            if cd_filt_s3 != "Todos":
+                df_plot_s3 = df_plot_s3[df_plot_s3["Operacion"].astype(int).astype(str) == str(cd_filt_s3)].copy()
+                df_tot_plot_s3 = df_tot_plot_s3[df_tot_plot_s3["Operacion"].astype(int).astype(str) == str(cd_filt_s3)].copy()
+            if tipo_viaje_filt_s3 != "Todos":
+                df_plot_s3 = df_plot_s3[df_plot_s3["Tipo_Viaje"] == tipo_viaje_filt_s3].copy()
+                df_tot_plot_s3 = df_tot_plot_s3[df_tot_plot_s3["Tipo_Viaje"] == tipo_viaje_filt_s3].copy()
 
             if cat_filt_s3 != "Todas":
                 df_plot_s3 = df_plot_s3[df_plot_s3["Categoria"] == cat_filt_s3].copy()
@@ -5054,13 +5000,13 @@ with tab3:
                     )
                 fig_rng.update_layout(
                     barmode="stack",
-                    title=f"Distribución por Rangos de Estadía ({modo_pct_s3})",
-                    height=370,
-                    margin=dict(l=15, r=15, t=42, b=20),
+                    title=dict(text=f"Distribución por Rangos de Estadía ({modo_pct_s3})", y=0.96, yanchor="top"),
+                    height=390,
+                    margin=dict(l=15, r=15, t=72, b=20),
                     yaxis_title="% de Estadías" if use_pct else "Cantidad de Estadías",
                     yaxis=dict(range=[0, 102]) if use_pct else None,
                     xaxis=dict(tickangle=-30 if len(cat_ord_s3) > 7 else 0),
-                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
                 )
                 st.plotly_chart(fig_rng, use_container_width=True)
 
@@ -5089,12 +5035,12 @@ with tab3:
                 )
                 max_med_p90 = float(df_seg_summary["P90 (min)"].max()) if not df_seg_summary.empty else 120.0
                 fig_med.update_layout(
-                    title="Mediana de Estadía (y P90 crítico)",
-                    height=370,
-                    margin=dict(l=15, r=15, t=42, b=20),
+                    title=dict(text="Mediana de Estadía (y P90 crítico)", y=0.96, yanchor="top"),
+                    height=390,
+                    margin=dict(l=15, r=15, t=72, b=20),
                     yaxis=dict(title="Minutos", range=[0, max_med_p90 * 1.18]),
                     xaxis=dict(tickangle=-30 if len(cat_ord_s3) > 7 else 0),
-                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
                 )
                 st.plotly_chart(fig_med, use_container_width=True)
 
@@ -5113,22 +5059,41 @@ with tab3:
             )
 
             with st.expander("📋 Ver Detalle Operativo de Estadías (Tienda · Camión · Fecha · Estadía · Localidad)", expanded=False):
-                rng_det_sel = st.selectbox(
-                    "Filtrar detalle por Rango de Estadía:",
-                    options=["Todos"] + r_labels,
-                    index=0,
-                    key="s3_det_rng_sel",
-                )
                 df_det_s3 = df_plot_s3.copy()
+                det_c1, det_c2, det_c3 = st.columns([1.1, 1.0, 1.0])
+                with det_c1:
+                    rng_det_sel = st.selectbox(
+                        "Filtrar por Rango de Estadía:",
+                        options=["Todos"] + r_labels,
+                        index=0,
+                        key="s3_det_rng_sel",
+                    )
+                tda_det_opts = ["Todas"] + sorted(
+                    [t for t in df_det_s3["Tienda_Cod"].dropna().astype(str).unique().tolist() if t and t != "nan"],
+                    key=lambda x: (0, int(x)) if x.isdigit() else (1, x),
+                )
+                int_det_opts = ["Todos"] + sorted(
+                    [i for i in df_det_s3["Interno"].dropna().astype(str).unique().tolist() if i and i != "nan"],
+                    key=lambda x: (0, int(x)) if x.isdigit() else (1, x),
+                )
+                with det_c2:
+                    tda_det_sel = st.selectbox("Filtrar por Tienda:", options=tda_det_opts, index=0, key="s3_det_tda_sel")
+                with det_c3:
+                    int_det_sel = st.selectbox("Filtrar por Interno:", options=int_det_opts, index=0, key="s3_det_int_sel")
+
                 if rng_det_sel != "Todos":
                     df_det_s3 = df_det_s3[df_det_s3["Rango_Estadia"] == rng_det_sel].copy()
+                if tda_det_sel != "Todas":
+                    df_det_s3 = df_det_s3[df_det_s3["Tienda_Cod"].astype(str) == str(tda_det_sel)].copy()
+                if int_det_sel != "Todos":
+                    df_det_s3 = df_det_s3[df_det_s3["Interno"].astype(str) == str(int_det_sel)].copy()
+
                 df_det_s3["Fecha"] = df_det_s3["Fecha_Reparto"].dt.strftime("%d/%m/%Y").fillna("")
-                df_det_s3["CD"] = df_det_s3["Operacion"].astype("Int64").astype(str)
+                df_det_s3["CD"] = df_det_s3["Operacion"].astype(str).str.replace("^CD ", "", regex=True)
                 df_det_s3["Estadía (min)"] = df_det_s3["Tiempo de Estadia"].round(0)
                 cols_det_show_s3 = [
-                    "Fecha", "CD", "Tienda_Cod", "Interno", "Dominio", "Tipo_Vehiculo",
-                    "Tipo_Viaje", "Categoria", "Estadía (min)", "Rango_Estadia",
-                    "Localidad", "Provincia", "Region", "Formato", "Gestion",
+                    "Fecha", "CD", "Tienda_Cod", "Localidad", "Interno", "Dominio",
+                    "Tipo_Vehiculo", "Tipo_Viaje", "Categoria", "Estadía (min)", "Rango_Estadia",
                 ]
                 cols_det_show_s3 = [c for c in cols_det_show_s3 if c in df_det_s3.columns]
                 st.caption(f"Mostrando **{len(df_det_s3):,}** estadías (ordenadas de mayor a menor duración).")
@@ -5139,14 +5104,12 @@ with tab3:
                         "Tipo_Viaje": "Tipo de Viaje",
                         "Categoria": "Categoría",
                         "Rango_Estadia": "Rango",
-                        "Region": "Región",
-                        "Gestion": "Gestión",
                     }),
                     use_container_width=True,
                     hide_index=True,
                 )
 
-            with st.expander("📦 Ver Diagrama de Cajas (avanzado / opcional)", expanded=False):
+            with st.expander("📦 Ver Diagrama de Cajas", expanded=False):
                 fig_box_opt, _ = _build_grouped_boxplot_cached(
                     df_plot_s3,
                     df_tot_plot_s3,
@@ -5165,7 +5128,9 @@ with tab3:
                 )
                 st.plotly_chart(fig_box_opt, use_container_width=True)
 
-            with st.expander("🚪 Fases de Estadía en Tienda (Sensor Puerta Trasera: Espera + Descarga + Egreso)", expanded=(puerta_activa_cnt > 0)):
+            st.divider()
+            st.markdown("### 2. Fases de Estadía en Tienda (Sensor Puerta Trasera: Espera + Descarga + Egreso)")
+            with st.container():
                 if puerta_activa_cnt > 0:
                     st.caption(
                         "Desglose operativo sobre las tiendas limpias con sensor de puerta válido (timestamps de puerta en **hora local Argentina** "
@@ -5570,6 +5535,61 @@ with tab3:
             },
         )
 
+
+        st.divider()
+        with st.expander("🔍 Ver Estadías Excluidas por Incongruencia (Auditoría de Limpieza Automática)", expanded=False):
+            st.caption(
+                "Reglas aplicadas automáticamente antes del análisis: **1 tienda** (`15–240 min` Cercana / `15–360 min` Lejana), "
+                "**2 tiendas** (`10–180 min` Cercana / `10–300 min` Lejana), **3 tiendas** (`7–165 min` Cercana / `7–270 min` Lejana), "
+                "**Rutas +3 tiendas** (`5–150 min` Cercana / `5–240 min` Lejana) y exclusión de **solapamientos horarios**."
+            )
+            st_vis_all_e = dq_stores_filt[dq_stores_filt["visita_efectiva"]].copy()
+            if not st_vis_all_e.empty:
+                _min_e = np.select(
+                    [st_vis_all_e["Tipo_Viaje"] == "1 tienda", st_vis_all_e["Tipo_Viaje"] == "2 tiendas", st_vis_all_e["Tipo_Viaje"] == "3 tiendas"],
+                    [15.0, 10.0, 7.5],
+                    default=5.0,
+                )
+                _lej_e = st_vis_all_e["Categoria"] == "Lejana"
+                _max_e = np.select(
+                    [
+                        (st_vis_all_e["Tipo_Viaje"] == "1 tienda") & (~_lej_e),
+                        (st_vis_all_e["Tipo_Viaje"] == "1 tienda") & _lej_e,
+                        (st_vis_all_e["Tipo_Viaje"] == "2 tiendas") & (~_lej_e),
+                        (st_vis_all_e["Tipo_Viaje"] == "2 tiendas") & _lej_e,
+                        (st_vis_all_e["Tipo_Viaje"] == "3 tiendas") & (~_lej_e),
+                        (st_vis_all_e["Tipo_Viaje"] == "3 tiendas") & _lej_e,
+                        (st_vis_all_e["Tipo_Viaje"] == "Rutas +3 tiendas") & (~_lej_e),
+                        (st_vis_all_e["Tipo_Viaje"] == "Rutas +3 tiendas") & _lej_e,
+                    ],
+                    [240.0, 360.0, 180.0, 300.0, 165.0, 270.0, 150.0, 240.0],
+                    default=240.0,
+                )
+                _r_c = st_vis_all_e["Tiempo de Estadia"].isna() | (st_vis_all_e["Tiempo de Estadia"] < _min_e)
+                _r_l = st_vis_all_e["Tiempo de Estadia"] > _max_e
+                _r_s = (
+                    st_vis_all_e["dt_ini_real"].notna()
+                    & st_vis_all_e["prev_dt_fin_real"].notna()
+                    & (st_vis_all_e["dt_ini_real"] < st_vis_all_e["prev_dt_fin_real"] - pd.Timedelta(minutes=1))
+                )
+                _m_excl = _r_c | _r_l | _r_s
+                df_ex_s3 = st_vis_all_e[_m_excl].copy()
+                df_ex_s3["Motivo"] = np.select(
+                    [_r_s[_m_excl], _r_c[_m_excl], _r_l[_m_excl]],
+                    ["Solapamiento horario", "Debajo del piso mínimo", "Supera el techo máximo"],
+                    default="Otro",
+                )
+                df_ex_s3["Fecha"] = df_ex_s3["Fecha_Reparto"].dt.strftime("%d/%m/%Y").fillna("")
+                df_ex_s3["CD"] = df_ex_s3["Operacion"].astype(str)
+                df_ex_s3["Estadía (min)"] = df_ex_s3["Tiempo de Estadia"].round(0)
+                st.caption(f"Total estadías excluidas: **{len(df_ex_s3):,}**")
+                st.dataframe(
+                    df_ex_s3[["Fecha", "CD", "Tienda_Cod", "Localidad", "Interno", "Tipo_Viaje", "Categoria", "Estadía (min)", "Motivo"]].head(2000).rename(
+                        columns={"Tienda_Cod": "Tienda", "Tipo_Viaje": "Tipo de Viaje", "Categoria": "Categoría"}
+                    ),
+                    use_container_width=True,
+                    hide_index=True,
+                )
 
     _render_tab3_fragment()
 
