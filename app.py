@@ -269,7 +269,7 @@ def _build_zona_lookup(zona_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, _schema_v: int = 51):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, _schema_v: int = 52):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -2700,7 +2700,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v51")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v52")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -4666,6 +4666,7 @@ with tab3:
                 "Evolución por Semana": "Evol_Semana",
                 "Evolución por Fecha (Día)": "Evol_Dia",
                 "Tienda (Evolución Temporal de Tienda puntual)": "Tienda_Puntual",
+                "Interno (Evolución Temporal de Interno puntual)": "Interno_Puntual",
             }
             sub_map_s3 = {
                 "Sin sub-corte": None,
@@ -4681,13 +4682,15 @@ with tab3:
                 if not st_clean_s3.empty
                 else []
             )
-            qf_c0, qf_c1, qf_c2, qf_c3 = st.columns([0.7, 1.85, 0.9, 0.85])
+            cds_s3_ms_opts = [c for c in cds_s3_quick_opts if c != "Todos"]
+            qf_c0, qf_c1, qf_c2, qf_c3 = st.columns([0.95, 1.75, 0.85, 0.8])
             with qf_c0:
-                cd_filt_s3 = st.selectbox(
-                    "CD:",
-                    options=cds_s3_quick_opts,
-                    index=0,
-                    key="s3_cd_quick_sel",
+                cd_filt_s3_ms = st.multiselect(
+                    "CD(s):",
+                    options=cds_s3_ms_opts,
+                    default=[],
+                    placeholder="Todos los CDs",
+                    key="s3_cd_quick_ms",
                 )
             with qf_c1:
                 tipo_viaje_filt_s3 = st.radio(
@@ -4746,10 +4749,11 @@ with tab3:
             df_plot_s3 = st_clean_s3.copy()
             df_tot_plot_s3 = dq_stores_filt.copy()
 
-            # Aplicar filtros rápidos (CD, Tipo de Viaje, Categoría)
-            if cd_filt_s3 != "Todos":
-                df_plot_s3 = df_plot_s3[df_plot_s3["Operacion"].astype(int).astype(str) == str(cd_filt_s3)].copy()
-                df_tot_plot_s3 = df_tot_plot_s3[df_tot_plot_s3["Operacion"].astype(int).astype(str) == str(cd_filt_s3)].copy()
+            # Aplicar filtros rápidos (CD(s), Tipo de Viaje, Categoría)
+            if cd_filt_s3_ms:
+                cd_set_s3 = set(str(x) for x in cd_filt_s3_ms)
+                df_plot_s3 = df_plot_s3[df_plot_s3["Operacion"].astype(int).astype(str).isin(cd_set_s3)].copy()
+                df_tot_plot_s3 = df_tot_plot_s3[df_tot_plot_s3["Operacion"].astype(int).astype(str).isin(cd_set_s3)].copy()
             if tipo_viaje_filt_s3 != "Todos":
                 df_plot_s3 = df_plot_s3[df_plot_s3["Tipo_Viaje"] == tipo_viaje_filt_s3].copy()
                 df_tot_plot_s3 = df_tot_plot_s3[df_tot_plot_s3["Tipo_Viaje"] == tipo_viaje_filt_s3].copy()
@@ -4819,6 +4823,62 @@ with tab3:
                 if eje_tienda_tiempo == "Mes":
                     active_dim = "Evol_Mes"
                 elif eje_tienda_tiempo == "Fecha (Día)":
+                    active_dim = "Evol_Dia"
+                else:
+                    active_dim = "Evol_Semana"
+            elif dim_col == "Interno_Puntual":
+                internos_unicos_s3 = sorted(
+                    [i for i in df_plot_s3["Interno"].dropna().astype(str).unique().tolist() if i and i != "nan"],
+                    key=lambda x: (0, int(x)) if x.isdigit() else (1, x),
+                )
+                i_c1, i_c2, i_c3 = st.columns([1.1, 0.9, 1.2])
+                with i_c1:
+                    int_cod_sel = st.selectbox(
+                        "Interno:",
+                        options=internos_unicos_s3,
+                        index=0 if internos_unicos_s3 else None,
+                        key="s3_interno_puntual_sel",
+                    )
+                cds_para_int = (
+                    sorted(
+                        df_plot_s3[df_plot_s3["Interno"].astype(str) == str(int_cod_sel)]["Operacion"]
+                        .dropna()
+                        .astype(int)
+                        .astype(str)
+                        .unique()
+                        .tolist()
+                    )
+                    if int_cod_sel
+                    else []
+                )
+                with i_c2:
+                    cd_i_puntual_sel = st.selectbox(
+                        "CD:",
+                        options=["Todos"] + cds_para_int,
+                        index=0,
+                        key="s3_cd_interno_puntual_sel",
+                    )
+                with i_c3:
+                    eje_int_tiempo = st.radio(
+                        "Eje temporal:",
+                        options=["Semana", "Mes", "Fecha (Día)"],
+                        index=0,
+                        horizontal=True,
+                        key="s3_eje_int_t",
+                    )
+                if int_cod_sel:
+                    df_plot_s3 = df_plot_s3[df_plot_s3["Interno"].astype(str) == str(int_cod_sel)].copy()
+                    df_tot_plot_s3 = df_tot_plot_s3[df_tot_plot_s3["Interno"].astype(str) == str(int_cod_sel)].copy()
+                    if cd_i_puntual_sel != "Todos":
+                        df_plot_s3 = df_plot_s3[df_plot_s3["Operacion"].astype(int).astype(str) == str(cd_i_puntual_sel)].copy()
+                        df_tot_plot_s3 = df_tot_plot_s3[df_tot_plot_s3["Operacion"].astype(int).astype(str) == str(cd_i_puntual_sel)].copy()
+                        cd_i_titulo = f"CD {cd_i_puntual_sel}"
+                    else:
+                        cd_i_titulo = f"CD {', '.join(cds_para_int)}" if cds_para_int else "Todos los CDs"
+                    chart_title_s3 = f"{cd_i_titulo} e Interno {int_cod_sel}"
+                if eje_int_tiempo == "Mes":
+                    active_dim = "Evol_Mes"
+                elif eje_int_tiempo == "Fecha (Día)":
                     active_dim = "Evol_Dia"
                 else:
                     active_dim = "Evol_Semana"
@@ -5058,56 +5118,88 @@ with tab3:
                 },
             )
 
-            with st.expander("📋 Ver Detalle Operativo de Estadías (Tienda · Camión · Fecha · Estadía · Localidad)", expanded=False):
-                df_det_s3 = df_plot_s3.copy()
-                det_c1, det_c2, det_c3 = st.columns([1.1, 1.0, 1.0])
-                with det_c1:
-                    rng_det_sel = st.selectbox(
-                        "Filtrar por Rango de Estadía:",
-                        options=["Todos"] + r_labels,
-                        index=0,
-                        key="s3_det_rng_sel",
-                    )
-                tda_det_opts = ["Todas"] + sorted(
-                    [t for t in df_det_s3["Tienda_Cod"].dropna().astype(str).unique().tolist() if t and t != "nan"],
-                    key=lambda x: (0, int(x)) if x.isdigit() else (1, x),
+            st.markdown("#### 📋 Detalle Operativo de Estadías (Tienda · Camión · Fecha · Estadía · Localidad · Provincia)")
+            df_det_s3 = df_plot_s3.copy()
+            det_c1, det_c2, det_c3, det_c4, det_c5 = st.columns([1.0, 0.85, 0.85, 1.0, 1.0])
+            with det_c1:
+                rng_det_sel = st.selectbox(
+                    "Rango de Estadía:",
+                    options=["Todos"] + r_labels,
+                    index=0,
+                    key="s3_det_rng_sel",
                 )
-                int_det_opts = ["Todos"] + sorted(
-                    [i for i in df_det_s3["Interno"].dropna().astype(str).unique().tolist() if i and i != "nan"],
-                    key=lambda x: (0, int(x)) if x.isdigit() else (1, x),
-                )
-                with det_c2:
-                    tda_det_sel = st.selectbox("Filtrar por Tienda:", options=tda_det_opts, index=0, key="s3_det_tda_sel")
-                with det_c3:
-                    int_det_sel = st.selectbox("Filtrar por Interno:", options=int_det_opts, index=0, key="s3_det_int_sel")
+            tda_det_opts = ["Todas"] + sorted(
+                [t for t in df_det_s3["Tienda_Cod"].dropna().astype(str).unique().tolist() if t and t != "nan"],
+                key=lambda x: (0, int(x)) if x.isdigit() else (1, x),
+            )
+            int_det_opts = ["Todos"] + sorted(
+                [i for i in df_det_s3["Interno"].dropna().astype(str).unique().tolist() if i and i != "nan"],
+                key=lambda x: (0, int(x)) if x.isdigit() else (1, x),
+            )
+            prov_det_opts = ["Todas"] + sorted(
+                [p for p in df_det_s3["Provincia"].dropna().astype(str).unique().tolist() if p and p != "nan"]
+            )
+            loc_det_opts = ["Todas"] + sorted(
+                [l for l in df_det_s3["Localidad"].dropna().astype(str).unique().tolist() if l and l != "nan"]
+            )
+            with det_c2:
+                tda_det_sel = st.selectbox("Tienda:", options=tda_det_opts, index=0, key="s3_det_tda_sel")
+            with det_c3:
+                int_det_sel = st.selectbox("Interno:", options=int_det_opts, index=0, key="s3_det_int_sel")
+            with det_c4:
+                prov_det_sel = st.selectbox("Provincia:", options=prov_det_opts, index=0, key="s3_det_prov_sel")
+            with det_c5:
+                loc_det_sel = st.selectbox("Localidad:", options=loc_det_opts, index=0, key="s3_det_loc_sel")
 
-                if rng_det_sel != "Todos":
-                    df_det_s3 = df_det_s3[df_det_s3["Rango_Estadia"] == rng_det_sel].copy()
-                if tda_det_sel != "Todas":
-                    df_det_s3 = df_det_s3[df_det_s3["Tienda_Cod"].astype(str) == str(tda_det_sel)].copy()
-                if int_det_sel != "Todos":
-                    df_det_s3 = df_det_s3[df_det_s3["Interno"].astype(str) == str(int_det_sel)].copy()
+            if rng_det_sel != "Todos":
+                df_det_s3 = df_det_s3[df_det_s3["Rango_Estadia"] == rng_det_sel].copy()
+            if tda_det_sel != "Todas":
+                df_det_s3 = df_det_s3[df_det_s3["Tienda_Cod"].astype(str) == str(tda_det_sel)].copy()
+            if int_det_sel != "Todos":
+                df_det_s3 = df_det_s3[df_det_s3["Interno"].astype(str) == str(int_det_sel)].copy()
+            if prov_det_sel != "Todas":
+                df_det_s3 = df_det_s3[df_det_s3["Provincia"].astype(str) == str(prov_det_sel)].copy()
+            if loc_det_sel != "Todas":
+                df_det_s3 = df_det_s3[df_det_s3["Localidad"].astype(str) == str(loc_det_sel)].copy()
 
-                df_det_s3["Fecha"] = df_det_s3["Fecha_Reparto"].dt.strftime("%d/%m/%Y").fillna("")
-                df_det_s3["CD"] = df_det_s3["Operacion"].astype(str).str.replace("^CD ", "", regex=True)
-                df_det_s3["Estadía (min)"] = df_det_s3["Tiempo de Estadia"].round(0)
-                cols_det_show_s3 = [
-                    "Fecha", "CD", "Tienda_Cod", "Localidad", "Interno", "Dominio",
-                    "Tipo_Vehiculo", "Tipo_Viaje", "Categoria", "Estadía (min)", "Rango_Estadia",
-                ]
-                cols_det_show_s3 = [c for c in cols_det_show_s3 if c in df_det_s3.columns]
-                st.caption(f"Mostrando **{len(df_det_s3):,}** estadías (ordenadas de mayor a menor duración).")
-                st.dataframe(
-                    df_det_s3[cols_det_show_s3].sort_values("Estadía (min)", ascending=False).head(3000).rename(columns={
-                        "Tienda_Cod": "Tienda",
-                        "Tipo_Vehiculo": "Camión",
-                        "Tipo_Viaje": "Tipo de Viaje",
-                        "Categoria": "Categoría",
-                        "Rango_Estadia": "Rango",
-                    }),
-                    use_container_width=True,
-                    hide_index=True,
-                )
+            df_det_s3["Fecha"] = df_det_s3["Fecha_Reparto"].dt.strftime("%d/%m/%y").fillna("")
+            df_det_s3["CD"] = df_det_s3["Operacion"].astype(str).str.replace("^CD ", "", regex=True)
+            df_det_s3["Estadía (m)"] = df_det_s3["Tiempo de Estadia"].round(0)
+            df_det_s3["Entrada"] = df_det_s3["dt_ini_real"].dt.strftime("%H:%M").fillna("—")
+            df_det_s3["Salida"] = df_det_s3["dt_fin_real"].dt.strftime("%H:%M").fillna("—")
+            cols_det_show_s3 = [
+                "Fecha", "CD", "Tienda_Cod", "Localidad", "Provincia", "Interno",
+                "Tipo_Vehiculo", "Tipo_Viaje", "Categoria", "Estadía (m)",
+                "Entrada", "Salida", "Rango_Estadia",
+            ]
+            cols_det_show_s3 = [c for c in cols_det_show_s3 if c in df_det_s3.columns]
+            st.caption(f"Mostrando **{len(df_det_s3):,}** estadías (ordenadas de mayor a menor duración).")
+            st.dataframe(
+                df_det_s3[cols_det_show_s3].sort_values("Estadía (m)", ascending=False).head(3000).rename(columns={
+                    "Tienda_Cod": "Tienda",
+                    "Tipo_Vehiculo": "Camión",
+                    "Tipo_Viaje": "Viaje",
+                    "Categoria": "Cat.",
+                    "Rango_Estadia": "Rango",
+                }),
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "Fecha": st.column_config.TextColumn("Fecha", width="small"),
+                    "CD": st.column_config.TextColumn("CD", width="small"),
+                    "Tienda": st.column_config.TextColumn("Tienda", width="small"),
+                    "Localidad": st.column_config.TextColumn("Localidad", width="medium"),
+                    "Provincia": st.column_config.TextColumn("Provincia", width="medium"),
+                    "Interno": st.column_config.TextColumn("Interno", width="small"),
+                    "Camión": st.column_config.TextColumn("Camión", width="small"),
+                    "Viaje": st.column_config.TextColumn("Viaje", width="small"),
+                    "Cat.": st.column_config.TextColumn("Cat.", width="small"),
+                    "Estadía (m)": st.column_config.NumberColumn("Estadía (m)", format="%d", width="small"),
+                    "Entrada": st.column_config.TextColumn("Entrada", width="small"),
+                    "Salida": st.column_config.TextColumn("Salida", width="small"),
+                    "Rango": st.column_config.TextColumn("Rango", width="small"),
+                },
+            )
 
             with st.expander("📦 Ver Diagrama de Cajas", expanded=False):
                 fig_box_opt, _ = _build_grouped_boxplot_cached(
@@ -5178,21 +5270,101 @@ with tab3:
                         df_d_tot_grp[dp_col] = df_d_tot_grp[dp_col].fillna("Sin dato").astype(str)
 
                     fixed_ord_dp = ("1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas") if dp_col == "Tipo_Viaje" else None
-                    fig_door_box, _ = _build_grouped_boxplot_cached(
-                        df_d_grp,
-                        None,
-                        val_col=fase_box_col,
-                        dim_col=dp_col,
-                        sub_col=None,
-                        unit_suffix="min",
-                        y_title=f"{fase_box_lbl.split(' (')[0]} (min)",
-                        use_tukey=bool(bigotes_tukey_s3),
-                        chart_title=f"Distribución por {dp_dim_lbl} — {fase_box_lbl}",
-                        fixed_dim_order=fixed_ord_dp,
-                        compute_summary_table=False,
-                        exclude_outliers=bool(excl_out_door),
+                    if fixed_ord_dp is not None:
+                        cat_ord_dp = [c for c in fixed_ord_dp if c in df_d_grp[dp_col].unique()]
+                    elif dp_col == "Operacion":
+                        cat_ord_dp = sorted(df_d_grp[dp_col].unique().tolist())
+                    else:
+                        cat_ord_dp = df_d_grp.groupby(dp_col)[fase_box_col].median().sort_values(ascending=False).index.tolist()
+
+                    dc_c1, dc_c2, dc_c3 = st.columns([0.9, 0.9, 1.2])
+                    with dc_c1:
+                        dp_cut1 = st.number_input("Corte 1 puerta (min):", min_value=5, max_value=90, value=15, step=5, key="s3_dp_cut1")
+                    with dc_c2:
+                        dp_cut2 = st.number_input("Corte 2 puerta (min):", min_value=10, max_value=150, value=30, step=5, key="s3_dp_cut2")
+                    with dc_c3:
+                        dp_cut3 = st.number_input("Corte 3 puerta (min):", min_value=20, max_value=240, value=60, step=10, key="s3_dp_cut3")
+                    d1_v, d2_v, d3_v = sorted([int(dp_cut1), int(dp_cut2), int(dp_cut3)])
+                    dl1, dl2, dl3, dl4 = f"< {d1_v}m", f"{d1_v}-{d2_v}m", f"{d2_v}-{d3_v}m", f"> {d3_v}m"
+                    dp_labels = [dl1, dl2, dl3, dl4]
+                    dp_colors = {dl1: "#16a34a", dl2: "#2563eb", dl3: "#f59e0b", dl4: "#dc2626"}
+                    df_d_grp["_r_dp"] = np.select(
+                        [df_d_grp[fase_box_col] < d1_v, df_d_grp[fase_box_col] < d2_v, df_d_grp[fase_box_col] < d3_v],
+                        [dl1, dl2, dl3],
+                        default=dl4,
                     )
-                    st.plotly_chart(fig_door_box, use_container_width=True)
+                    rows_dp_g = []
+                    for cv_d in cat_ord_dp:
+                        gd = df_d_grp[df_d_grp[dp_col] == cv_d]
+                        if gd.empty:
+                            continue
+                        nd = len(gd)
+                        sd = gd[fase_box_col].dropna()
+                        rows_dp_g.append({
+                            dp_dim_lbl: cv_d,
+                            f"% {dl1}": round(int((gd["_r_dp"] == dl1).sum()) / nd * 100, 1),
+                            f"% {dl2}": round(int((gd["_r_dp"] == dl2).sum()) / nd * 100, 1),
+                            f"% {dl3}": round(int((gd["_r_dp"] == dl3).sum()) / nd * 100, 1),
+                            f"% {dl4}": round(int((gd["_r_dp"] == dl4).sum()) / nd * 100, 1),
+                            "Mediana (min)": round(float(sd.median()), 1) if not sd.empty else 0.0,
+                            "P90 (min)": round(float(np.percentile(sd, 90)), 1) if not sd.empty else 0.0,
+                        })
+                    df_dp_chart = pd.DataFrame(rows_dp_g)
+                    if not df_dp_chart.empty:
+                        dch_l, dch_r = st.columns([1.25, 1.0])
+                        with dch_l:
+                            fig_dp_rng = go.Figure()
+                            for r_l in dp_labels:
+                                yv = df_dp_chart[f"% {r_l}"]
+                                fig_dp_rng.add_trace(
+                                    go.Bar(
+                                        x=df_dp_chart[dp_dim_lbl],
+                                        y=yv,
+                                        name=r_l,
+                                        marker_color=dp_colors[r_l],
+                                        text=[f"{v:.0f}%" if v >= 8 else "" for v in yv],
+                                        textposition="inside",
+                                    )
+                                )
+                            fig_dp_rng.update_layout(
+                                barmode="stack",
+                                title=dict(text=f"Rangos — {fase_box_lbl.split(' (')[0]} (%)", y=0.96, yanchor="top"),
+                                height=360,
+                                margin=dict(l=15, r=15, t=68, b=20),
+                                yaxis=dict(title="% de Eventos", range=[0, 102]),
+                                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
+                            )
+                            st.plotly_chart(fig_dp_rng, use_container_width=True)
+                        with dch_r:
+                            fig_dp_med = go.Figure()
+                            fig_dp_med.add_trace(
+                                go.Bar(
+                                    x=df_dp_chart[dp_dim_lbl],
+                                    y=df_dp_chart["Mediana (min)"],
+                                    name="Mediana (min)",
+                                    marker_color="#1d4ed8",
+                                    text=[f"{v:.0f}m" for v in df_dp_chart["Mediana (min)"]],
+                                    textposition="outside",
+                                )
+                            )
+                            fig_dp_med.add_trace(
+                                go.Scatter(
+                                    x=df_dp_chart[dp_dim_lbl],
+                                    y=df_dp_chart["P90 (min)"],
+                                    name="P90 (min)",
+                                    mode="markers",
+                                    marker=dict(symbol="diamond", size=9, color="#dc2626", line=dict(width=1, color="#ffffff")),
+                                )
+                            )
+                            max_dp_p90 = float(df_dp_chart["P90 (min)"].max()) if not df_dp_chart.empty else 60.0
+                            fig_dp_med.update_layout(
+                                title=dict(text=f"Mediana y P90 — {fase_box_lbl.split(' (')[0]}", y=0.96, yanchor="top"),
+                                height=360,
+                                margin=dict(l=15, r=15, t=68, b=20),
+                                yaxis=dict(title="Minutos", range=[0, max_dp_p90 * 1.18]),
+                                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
+                            )
+                            st.plotly_chart(fig_dp_med, use_container_width=True)
 
                     tot_clean_by_grp = df_d_tot_grp.groupby(dp_col).size().to_dict()
                     door_rows = []
