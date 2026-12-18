@@ -269,7 +269,7 @@ def _build_zona_lookup(zona_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, _schema_v: int = 57):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, _schema_v: int = 58):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -2702,7 +2702,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v57")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v58")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -4661,6 +4661,7 @@ with tab3:
                 "Tipo de Viaje (1 / 2 / 3 / Rutas +3 tiendas)": "Tipo_Viaje",
                 "Operación (CD)": "Operacion",
                 "Localidad (Top 15 con más paradas)": "Localidad",
+                "Localidad (Top 15 mayor mediana estadía)": "Localidad_Med",
                 "Tipo de Vehículo (Nómina)": "Tipo_Vehiculo",
                 "Categoría (Cercana vs. Lejana)": "Categoria",
                 "Orden de Entrega en Ruta": "Orden_Parada_Grupo",
@@ -4967,6 +4968,14 @@ with tab3:
                 top_locs = df_plot_s3["Localidad"].value_counts().head(15).index.tolist()
                 df_plot_s3 = df_plot_s3[df_plot_s3["Localidad"].isin(top_locs)].copy()
                 df_tot_plot_s3 = df_tot_plot_s3[df_tot_plot_s3["Localidad"].isin(top_locs)].copy()
+            elif active_dim == "Localidad_Med":
+                _loc_s_m = df_plot_s3.groupby("Localidad")["Tiempo de Estadia"].agg(["count", "median"])
+                _top_lm = _loc_s_m[_loc_s_m["count"] >= 10].sort_values("median", ascending=False).head(15).index.tolist()
+                if not _top_lm:
+                    _top_lm = _loc_s_m.sort_values("median", ascending=False).head(15).index.tolist()
+                df_plot_s3 = df_plot_s3[df_plot_s3["Localidad"].isin(_top_lm)].copy()
+                df_tot_plot_s3 = df_tot_plot_s3[df_tot_plot_s3["Localidad"].isin(_top_lm)].copy()
+                active_dim = "Localidad"
             elif active_dim == "Formato":
                 top_fmts = df_plot_s3["Formato"].value_counts().head(15).index.tolist()
                 df_plot_s3 = df_plot_s3[df_plot_s3["Formato"].isin(top_fmts)].copy()
@@ -5606,7 +5615,8 @@ with tab3:
                         df_frj = df_frj[df_frj["Localidad"].isin(_top_locs_med)].copy()
                     elif frj_dim_lbl == "Top 10 Tiendas (mayor mediana)":
                         frj_col = "_tda_lbl"
-                        df_frj["_tda_lbl"] = "T." + df_frj["Tienda_Cod"].astype(str) + " (" + df_frj["Localidad"].astype(str).str[:14] + ")"
+                        _cd_short_f = df_frj["Operacion"].astype(str).str.replace("^CD ", "", regex=True)
+                        df_frj["_tda_lbl"] = "T." + df_frj["Tienda_Cod"].astype(str) + " (CD " + _cd_short_f + " · " + df_frj["Localidad"].astype(str).str[:12] + ")"
                         _tda_stats = df_frj.groupby("_tda_lbl")["Tiempo de Estadia"].agg(["count", "median"])
                         _top_tdas = _tda_stats[_tda_stats["count"] >= 5].sort_values("median", ascending=False).head(10).index.tolist()
                         if not _top_tdas:
@@ -5711,21 +5721,58 @@ with tab3:
                     frj_tbl_acc = pd.DataFrame(rows_frj_acc).sort_values("Mediana (min)", ascending=False)
                     st.dataframe(frj_tbl_acc, use_container_width=True, hide_index=True)
 
-                    # Drill-down operativo: elegir exactamente el cuadrante (Grupo + Hora de Entrada) que se ve en rojo
+                    # Drill-down operativo: elegir exactamente el cuadrante (Grupo + Hora de Entrada + Tienda) que se ve en rojo
                     st.markdown("##### 🔍 Detalle de mapa de calor")
-                    dd_c1, dd_c2 = st.columns([1.2, 0.8])
+                    dd_c1, dd_c2, dd_c3 = st.columns([1.15, 0.75, 0.8])
                     grp_opts_dd = ["Todos"] + frj_tbl_acc["Grupo"].tolist()
                     hr_opts_dd = ["Todas"] + [f"{int(h):02d}h" for h in sorted(df_frj["Hora_Entrada"].dropna().unique().tolist())]
                     with dd_c1:
-                        dd_grp_sel = st.selectbox("Seleccionar fila del mapa de calor (Localidad / Tienda / CD):", options=grp_opts_dd, index=0, key="s3_frj_dd_grp")
+                        dd_grp_sel = st.selectbox("Fila del mapa de calor:", options=grp_opts_dd, index=0, key="s3_frj_dd_grp")
                     with dd_c2:
-                        dd_hr_sel = st.selectbox("Seleccionar Hora de Entrada:", options=hr_opts_dd, index=0, key="s3_frj_dd_hr")
+                        dd_hr_sel = st.selectbox("Hora de Entrada:", options=hr_opts_dd, index=0, key="s3_frj_dd_hr")
 
                     df_dd = df_frj.copy()
                     if dd_grp_sel != "Todos":
-                        df_dd = df_dd[df_dd[frj_col].astype(str) == str(dd_grp_sel)].copy()
+                        df_dd = df_dd[df_dd[frj_col].astype(str) == str(dd_grp_sel)]
                     if dd_hr_sel != "Todas":
-                        df_dd = df_dd[df_dd["Hora_Entrada"] == int(dd_hr_sel.replace("h", ""))].copy()
+                        df_dd = df_dd[df_dd["Hora_Entrada"] == int(dd_hr_sel.replace("h", ""))]
+
+                    tda_opts_dd = ["Todas"] + sorted(
+                        [t for t in df_dd["Tienda_Cod"].dropna().astype(str).unique().tolist() if t and t != "nan"],
+                        key=lambda x: (0, int(x)) if x.isdigit() else (1, x),
+                    )
+                    with dd_c3:
+                        dd_tda_sel = st.selectbox("Tienda:", options=tda_opts_dd, index=0, key="s3_frj_dd_tda")
+                    if dd_tda_sel != "Todas":
+                        df_dd = df_dd[df_dd["Tienda_Cod"].astype(str) == str(dd_tda_sel)]
+
+                    df_dd = df_dd.copy()
+                    # Tabla Maestra a nivel Tienda dentro del cuadrante seleccionado
+                    if not df_dd.empty:
+                        dd_tda_rows = []
+                        _cd_s_dd = df_dd["Operacion"].astype(str).str.replace("^CD ", "", regex=True)
+                        for (_cd_k, _tda_k), _gt in df_dd.assign(_cd_k=_cd_s_dd).groupby(["_cd_k", "Tienda_Cod"]):
+                            _s_et = _gt["Tiempo de Estadia"].dropna()
+                            _esp_t = _gt["_esp_m"].dropna() if "_esp_m" in _gt.columns else pd.Series(dtype=float)
+                            _desc_t = _gt["_desc_m"].dropna() if "_desc_m" in _gt.columns else pd.Series(dtype=float)
+                            _egr_t = _gt["_egr_m"].dropna() if "_egr_m" in _gt.columns else pd.Series(dtype=float)
+                            dd_tda_rows.append({
+                                "CD": str(_cd_k),
+                                "Tienda": str(_tda_k),
+                                "Localidad": str(_gt["Localidad"].iloc[0]),
+                                "Visitas": int(len(_gt)),
+                                "Mediana (min)": round(float(_s_et.median()), 0) if not _s_et.empty else 0.0,
+                                "P90 (min)": round(float(np.percentile(_s_et, 90)), 0) if not _s_et.empty else 0.0,
+                                "Espera (m)": f"{int(round(_esp_t.median()))} m" if not _esp_t.empty else "Sin dato",
+                                "Descarga (m)": f"{int(round(_desc_t.median()))} m" if not _desc_t.empty else "Sin dato",
+                                "Post Desc. (m)": f"{int(round(_egr_t.median()))} m" if not _egr_t.empty else "Sin dato",
+                            })
+                        st.caption("**Resumen por Tienda en el cuadrante seleccionado** (ordenado de mayor a menor mediana):")
+                        st.dataframe(
+                            pd.DataFrame(dd_tda_rows).sort_values("Mediana (min)", ascending=False),
+                            use_container_width=True,
+                            hide_index=True,
+                        )
 
                     df_dd["Fecha"] = df_dd["Fecha_Reparto"].dt.strftime("%d/%m/%y").fillna("")
                     df_dd["CD"] = df_dd["Operacion"].astype(str).str.replace("^CD ", "", regex=True)
