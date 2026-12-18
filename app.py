@@ -269,7 +269,7 @@ def _build_zona_lookup(zona_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, _schema_v: int = 65):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, _schema_v: int = 66):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -2702,7 +2702,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v65")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v66")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -5214,7 +5214,7 @@ with tab3:
                 df_det_s3["Post Desc."] = "Sin dato"
 
             cols_det_show_s3 = [
-                "Fecha", "CD", "Tienda_Cod", "Localidad", "Provincia", "Interno",
+                "Fecha", "CD", "Ref_Clean", "Tienda_Cod", "Localidad", "Provincia", "Interno",
                 "Tipo_Vehiculo", "Tipo_Viaje", "Total", "Llegada", "Ini. Desc.",
                 "Fin Desc.", "Salida", "Espera", "Descarga", "Post Desc.", "Rango_Estadia",
             ]
@@ -5225,6 +5225,7 @@ with tab3:
             )
             st.dataframe(
                 df_det_s3.sort_values("_est_num", ascending=False).head(3000)[cols_det_show_s3].rename(columns={
+                    "Ref_Clean": "Contador Transp.",
                     "Tienda_Cod": "Tienda",
                     "Tipo_Vehiculo": "Camión",
                     "Tipo_Viaje": "Viaje",
@@ -5842,9 +5843,9 @@ with tab3:
                         st.caption(f"Mostrando **{len(df_dd):,}** visitas para el filtro seleccionado (ordenadas de mayor a menor estadía).")
                         st.dataframe(
                             df_dd.sort_values("_est_dd", ascending=False).head(1500)[[
-                                "Fecha", "CD", "Tienda_Cod", "Localidad", "Interno", "Tipo_Vehiculo", "Total",
+                                "Fecha", "CD", "Ref_Clean", "Tienda_Cod", "Localidad", "Interno", "Tipo_Vehiculo", "Total",
                                 "Llegada", "Ini. Desc.", "Fin Desc.", "Salida", "Espera", "Descarga", "Post Desc.",
-                            ]].rename(columns={"Tienda_Cod": "Tienda", "Tipo_Vehiculo": "Camión"}),
+                            ]].rename(columns={"Ref_Clean": "Contador Transp.", "Tienda_Cod": "Tienda", "Tipo_Vehiculo": "Camión"}),
                             use_container_width=True,
                             hide_index=True,
                         )
@@ -5980,21 +5981,17 @@ with tab3:
 
             df_tm_out = df_tm.groupby(_gkeys, as_index=False).agg(**_agg_dict)
 
-            # 2) Mejor y Peor Franja vectorizadas (priorizando horas con >= 3 visitas)
+            # 2) Mejor y Peor Franja vectorizadas sobre TODAS las horas disponibles
             _sub_hr = df_tm.dropna(subset=["_hr_tm", "Tiempo de Estadia"])
             if not _sub_hr.empty:
                 _hr_agg = (
                     _sub_hr.groupby(_gkeys + ["_hr_tm"], as_index=False)
                     .agg(_cnt=("Tiempo de Estadia", "count"), _med=("Tiempo de Estadia", "median"), _tdas=("Tienda_Cod", "nunique"))
                 )
-                _hr_ge3 = _hr_agg[_hr_agg["_cnt"] >= 3]
-                _has_ge3 = _hr_ge3[_gkeys].drop_duplicates()
-                _has_ge3["_use_ge3"] = 1
-                _hr_m = _hr_agg.merge(_has_ge3, on=_gkeys, how="left")
-                _hr_filt = _hr_m[(_hr_m["_use_ge3"] != 1) | (_hr_m["_cnt"] >= 3)].copy()
+                _hr_filt = _hr_agg.copy()
 
-                _best_df = _hr_filt.sort_values("_med", ascending=True).drop_duplicates(_gkeys, keep="first")
-                _worst_df = _hr_filt.sort_values("_med", ascending=False).drop_duplicates(_gkeys, keep="first")
+                _best_df = _hr_filt.sort_values(["_med", "_cnt"], ascending=[True, False]).drop_duplicates(_gkeys, keep="first")
+                _worst_df = _hr_filt.sort_values(["_med", "_cnt"], ascending=[False, False]).drop_duplicates(_gkeys, keep="first")
 
                 if tm_nivel == "Por Localidad":
                     _best_df["Mejor Franja"] = (
@@ -6026,7 +6023,7 @@ with tab3:
                     on=_gkeys,
                     how="left",
                 )
-                _bw_df["Peor Franja"] = np.where(_bw_df["_hr_tm"] == _bw_df["_hr_w"], "Única franja (≥3 vis.)", _bw_df["_w_str"])
+                _bw_df["Peor Franja"] = np.where(_bw_df["_hr_tm"] == _bw_df["_hr_w"], "Única franja", _bw_df["_w_str"])
                 df_tm_out = df_tm_out.merge(_bw_df[_gkeys + ["Mejor Franja", "Peor Franja"]], on=_gkeys, how="left")
             else:
                 df_tm_out["Mejor Franja"] = "S/D"
