@@ -269,7 +269,7 @@ def _build_zona_lookup(zona_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, _schema_v: int = 55):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, _schema_v: int = 56):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -1568,7 +1568,7 @@ def _build_grouped_boxplot_cached(
         height=420,
         margin=dict(l=20, r=20, t=42 if chart_title else 35, b=20),
         yaxis=yaxis_cfg,
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, traceorder="normal"),
         xaxis=dict(tickangle=-35 if len(cat_order) > 12 else 0),
         hovermode="closest",
     )
@@ -2700,7 +2700,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v55")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v56")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -3127,7 +3127,7 @@ with tab1:
                 barmode="stack",
                 height=450 if gran_tiempo == "Día" else 420,
                 margin=dict(l=20, r=20, t=35, b=20),
-                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, traceorder="normal"),
                 hovermode="x unified",
                 xaxis=dict(
                     rangeslider=dict(visible=(gran_tiempo == "Día" and n_pts > 14), thickness=0.06),
@@ -3799,7 +3799,7 @@ with tab2:
                 barmode="stack",
                 height=450 if gran_gps == "Día" else 420,
                 margin=dict(l=20, r=20, t=35, b=20),
-                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, traceorder="normal"),
                 hovermode="x unified",
                 xaxis=dict(
                     rangeslider=dict(visible=(gran_gps == "Día" and n_pts_g > 14), thickness=0.06),
@@ -5066,7 +5066,7 @@ with tab3:
                     yaxis_title="% de Estadías" if use_pct else "Cantidad de Estadías",
                     yaxis=dict(range=[0, 102]) if use_pct else None,
                     xaxis=dict(tickangle=-30 if len(cat_ord_s3) > 7 else 0),
-                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
+                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0, traceorder="normal"),
                 )
                 st.plotly_chart(fig_rng, use_container_width=True)
 
@@ -5100,7 +5100,7 @@ with tab3:
                     margin=dict(l=15, r=15, t=72, b=20),
                     yaxis=dict(title="Minutos", range=[0, max_med_p90 * 1.18]),
                     xaxis=dict(tickangle=-30 if len(cat_ord_s3) > 7 else 0),
-                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
+                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0, traceorder="normal"),
                 )
                 st.plotly_chart(fig_med, use_container_width=True)
 
@@ -5251,7 +5251,7 @@ with tab3:
                         "y filtrando aperturas de prueba `< 2 min`)."
                     )
                     dp_cds_opts = sorted(st_door_ok["Operacion"].dropna().astype(int).astype(str).unique().tolist())
-                    dp_qf0, dp_qf1, dp_qf2 = st.columns([1.0, 1.75, 0.9])
+                    dp_qf0, dp_qf1, dp_qf2, dp_qf3 = st.columns([0.95, 1.65, 0.85, 0.85])
                     with dp_qf0:
                         dp_cds_ms = st.multiselect("CD(s) puerta:", options=dp_cds_opts, default=[], placeholder="Todos los CDs", key="s3_dp_cds_ms")
                     with dp_qf1:
@@ -5269,6 +5269,14 @@ with tab3:
                             index=0,
                             horizontal=True,
                             key="s3_dp_cat_radio",
+                        )
+                    with dp_qf3:
+                        dp_modo_pct = st.radio(
+                            "Mostrar barras en:",
+                            options=["% del total", "Cantidad"],
+                            index=0,
+                            horizontal=True,
+                            key="s3_dp_modo_pct",
                         )
 
                     dp_c1, dp_c2, dp_c3 = st.columns([1.15, 1.2, 0.7])
@@ -5353,12 +5361,20 @@ with tab3:
                             continue
                         nd = len(gd)
                         sd = gd[fase_box_col].dropna()
+                        c_d1 = int((gd["_r_dp"] == dl1).sum())
+                        c_d2 = int((gd["_r_dp"] == dl2).sum())
+                        c_d3 = int((gd["_r_dp"] == dl3).sum())
+                        c_d4 = int((gd["_r_dp"] == dl4).sum())
                         rows_dp_g.append({
                             dp_dim_lbl: cv_d,
-                            f"% {dl1}": round(int((gd["_r_dp"] == dl1).sum()) / nd * 100, 1),
-                            f"% {dl2}": round(int((gd["_r_dp"] == dl2).sum()) / nd * 100, 1),
-                            f"% {dl3}": round(int((gd["_r_dp"] == dl3).sum()) / nd * 100, 1),
-                            f"% {dl4}": round(int((gd["_r_dp"] == dl4).sum()) / nd * 100, 1),
+                            f"Cant. {dl1}": c_d1,
+                            f"% {dl1}": round(c_d1 / nd * 100, 1),
+                            f"Cant. {dl2}": c_d2,
+                            f"% {dl2}": round(c_d2 / nd * 100, 1),
+                            f"Cant. {dl3}": c_d3,
+                            f"% {dl3}": round(c_d3 / nd * 100, 1),
+                            f"Cant. {dl4}": c_d4,
+                            f"% {dl4}": round(c_d4 / nd * 100, 1),
                             "Mediana (min)": round(float(sd.median()), 1) if not sd.empty else 0.0,
                             "P90 (min)": round(float(np.percentile(sd, 90)), 1) if not sd.empty else 0.0,
                         })
@@ -5367,25 +5383,27 @@ with tab3:
                         dch_l, dch_r = st.columns([1.25, 1.0])
                         with dch_l:
                             fig_dp_rng = go.Figure()
+                            dp_use_pct = (dp_modo_pct == "% del total")
                             for r_l in dp_labels:
-                                yv = df_dp_chart[f"% {r_l}"]
+                                yv = df_dp_chart[f"% {r_l}"] if dp_use_pct else df_dp_chart[f"Cant. {r_l}"]
+                                txt_d = [f"{v:.0f}%" if (dp_use_pct and v >= 8) else (f"{int(v):,}" if (not dp_use_pct and v > 0) else "") for v in yv]
                                 fig_dp_rng.add_trace(
                                     go.Bar(
                                         x=df_dp_chart[dp_dim_lbl],
                                         y=yv,
                                         name=r_l,
                                         marker_color=dp_colors[r_l],
-                                        text=[f"{v:.0f}%" if v >= 8 else "" for v in yv],
+                                        text=txt_d,
                                         textposition="inside",
                                     )
                                 )
                             fig_dp_rng.update_layout(
                                 barmode="stack",
-                                title=dict(text=f"Rangos — {fase_box_lbl.split(' (')[0]} (%)", y=0.96, yanchor="top"),
+                                title=dict(text=f"Rangos — {fase_box_lbl.split(' (')[0]} ({dp_modo_pct})", y=0.96, yanchor="top"),
                                 height=360,
                                 margin=dict(l=15, r=15, t=68, b=20),
-                                yaxis=dict(title="% de Eventos", range=[0, 102]),
-                                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
+                                yaxis=dict(title="% de Eventos", range=[0, 102]) if dp_use_pct else dict(title="Cantidad de Eventos"),
+                                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0, traceorder="normal"),
                             )
                             st.plotly_chart(fig_dp_rng, use_container_width=True)
                         with dch_r:
@@ -5415,7 +5433,7 @@ with tab3:
                                 height=360,
                                 margin=dict(l=15, r=15, t=68, b=20),
                                 yaxis=dict(title="Minutos", range=[0, max_dp_p90 * 1.18]),
-                                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
+                                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0, traceorder="normal"),
                             )
                             st.plotly_chart(fig_dp_med, use_container_width=True)
 
@@ -5489,7 +5507,7 @@ with tab3:
                             height=340,
                             margin=dict(l=20, r=20, t=30, b=20),
                             yaxis_title="Minutos (Mediana por Fase)",
-                            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+                            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, traceorder="normal"),
                         )
                         st.plotly_chart(fig_door, use_container_width=True)
                         st.dataframe(
@@ -5514,9 +5532,9 @@ with tab3:
                 df_frj = df_plot_s3[df_plot_s3["dt_ini_real"].notna()].copy()
                 df_frj["Hora_Entrada"] = df_frj["dt_ini_real"].dt.hour
 
-                # Filtros combinables: CD(s), Provincia, Localidad (cascada) y Tienda
+                # Filtros combinables: CD(s), Provincia, Localidad (cascada), Tienda e Interno
                 f_cd_opts = sorted(df_frj["Operacion"].astype(str).str.replace("^CD ", "", regex=True).unique().tolist())
-                frj_f0, frj_f1, frj_f2, frj_f3 = st.columns([0.9, 1.0, 1.05, 0.85])
+                frj_f0, frj_f1, frj_f2, frj_f3, frj_f4 = st.columns([0.9, 0.95, 1.0, 0.8, 0.8])
                 with frj_f0:
                     frj_cds_ms = st.multiselect("CD(s):", options=f_cd_opts, default=[], placeholder="Todos los CDs", key="s3_frj_cds_ms")
                 if frj_cds_ms:
@@ -5544,11 +5562,20 @@ with tab3:
                 if frj_tda_sel != "Todas":
                     df_frj = df_frj[df_frj["Tienda_Cod"].astype(str) == str(frj_tda_sel)].copy()
 
-                frj_c1, frj_c2 = st.columns([1.25, 0.9])
+                f_int_opts = ["Todos"] + sorted(
+                    [i for i in df_frj["Interno"].dropna().astype(str).unique().tolist() if i and i != "nan"],
+                    key=lambda x: (0, int(x)) if x.isdigit() else (1, x),
+                )
+                with frj_f4:
+                    frj_int_sel = st.selectbox("Interno:", options=f_int_opts, index=0, key="s3_frj_int_sel")
+                if frj_int_sel != "Todos":
+                    df_frj = df_frj[df_frj["Interno"].astype(str) == str(frj_int_sel)].copy()
+
+                frj_c1, frj_c2 = st.columns([1.35, 0.85])
                 with frj_c1:
                     frj_dim_lbl = st.radio(
                         "Agrupar filas por:",
-                        options=["Top 10 Localidades (mayor mediana)", "Localidad (Top 10 volumen)", "Operación (CD)", "Tienda", "Tipo de Viaje"],
+                        options=["Top 10 Localidades (mayor mediana)", "Top 10 Tiendas (mayor mediana)", "Operación (CD)", "Tipo de Viaje"],
                         index=0,
                         horizontal=True,
                         key="s3_frj_dim_radio",
@@ -5570,14 +5597,7 @@ with tab3:
                         if not _top_locs_med:
                             _top_locs_med = _loc_stats.sort_values("median", ascending=False).head(10).index.tolist()
                         df_frj = df_frj[df_frj["Localidad"].isin(_top_locs_med)].copy()
-                    elif frj_dim_lbl == "Localidad (Top 10 volumen)":
-                        frj_col = "Localidad"
-                        _top_locs_vol = df_frj["Localidad"].value_counts().head(10).index.tolist()
-                        df_frj = df_frj[df_frj["Localidad"].isin(_top_locs_vol)].copy()
-                    elif frj_dim_lbl == "Operación (CD)":
-                        frj_col = "Operacion"
-                        df_frj["Operacion"] = "CD " + df_frj["Operacion"].astype(str).str.replace("^CD ", "", regex=True)
-                    elif frj_dim_lbl == "Tienda":
+                    elif frj_dim_lbl == "Top 10 Tiendas (mayor mediana)":
                         frj_col = "_tda_lbl"
                         df_frj["_tda_lbl"] = "T." + df_frj["Tienda_Cod"].astype(str) + " (" + df_frj["Localidad"].astype(str).str[:14] + ")"
                         _tda_stats = df_frj.groupby("_tda_lbl")["Tiempo de Estadia"].agg(["count", "median"])
@@ -5585,6 +5605,9 @@ with tab3:
                         if not _top_tdas:
                             _top_tdas = _tda_stats.sort_values("median", ascending=False).head(10).index.tolist()
                         df_frj = df_frj[df_frj["_tda_lbl"].isin(_top_tdas)].copy()
+                    elif frj_dim_lbl == "Operación (CD)":
+                        frj_col = "Operacion"
+                        df_frj["Operacion"] = "CD " + df_frj["Operacion"].astype(str).str.replace("^CD ", "", regex=True)
                     else:
                         frj_col = "Tipo_Viaje"
 
@@ -5674,6 +5697,52 @@ with tab3:
                         })
                     frj_tbl_acc = pd.DataFrame(rows_frj_acc).sort_values("Mediana (min)", ascending=False)
                     st.dataframe(frj_tbl_acc, use_container_width=True, hide_index=True)
+
+                    # Drill-down operativo: elegir exactamente el cuadrante (Grupo + Hora de Entrada) que se ve en rojo
+                    st.markdown("##### 🔍 Drill-Down de Cuadrante (¿Qué pasó exactamente en esa zona y horario?)")
+                    dd_c1, dd_c2 = st.columns([1.2, 0.8])
+                    grp_opts_dd = ["Todos"] + frj_tbl_acc["Grupo"].tolist()
+                    hr_opts_dd = ["Todas"] + [f"{int(h):02d}h" for h in sorted(df_frj["Hora_Entrada"].dropna().unique().tolist())]
+                    with dd_c1:
+                        dd_grp_sel = st.selectbox("Seleccionar fila del mapa de calor (Localidad / Tienda / CD):", options=grp_opts_dd, index=0, key="s3_frj_dd_grp")
+                    with dd_c2:
+                        dd_hr_sel = st.selectbox("Seleccionar Hora de Entrada:", options=hr_opts_dd, index=0, key="s3_frj_dd_hr")
+
+                    df_dd = df_frj.copy()
+                    if dd_grp_sel != "Todos":
+                        df_dd = df_dd[df_dd[frj_col].astype(str) == str(dd_grp_sel)].copy()
+                    if dd_hr_sel != "Todas":
+                        df_dd = df_dd[df_dd["Hora_Entrada"] == int(dd_hr_sel.replace("h", ""))].copy()
+
+                    df_dd["Fecha"] = df_dd["Fecha_Reparto"].dt.strftime("%d/%m/%y").fillna("")
+                    df_dd["CD"] = df_dd["Operacion"].astype(str).str.replace("^CD ", "", regex=True)
+                    df_dd["_est_dd"] = df_dd["Tiempo de Estadia"].round(0)
+                    df_dd["Total"] = df_dd["_est_dd"].map(lambda v: f"{int(v)} min" if pd.notna(v) else "Sin dato")
+                    df_dd["Llegada"] = df_dd["dt_ini_real"].dt.strftime("%H:%M").fillna("Sin dato")
+                    df_dd["Salida"] = df_dd["dt_fin_real"].dt.strftime("%H:%M").fillna("Sin dato")
+                    if _has_p_frj:
+                        _esp_dd = (df_dd["dt_apertura_puerta"] - df_dd["dt_ini_real"]).dt.total_seconds() / 60.0
+                        _desc_dd = (df_dd["dt_cierre_puerta"] - df_dd["dt_apertura_puerta"]).dt.total_seconds() / 60.0
+                        _egr_dd = (df_dd["dt_fin_real"] - df_dd["dt_cierre_puerta"]).dt.total_seconds() / 60.0
+                        _ok_pdd = df_dd["dt_apertura_puerta"].notna() & df_dd["dt_cierre_puerta"].notna() & (_desc_dd >= 2.0) & (_esp_dd >= -2.0) & (_egr_dd >= -2.0)
+                        df_dd["Ini. Desc."] = np.where(_ok_pdd, df_dd["dt_apertura_puerta"].dt.strftime("%H:%M"), "Sin dato")
+                        df_dd["Fin Desc."] = np.where(_ok_pdd, df_dd["dt_cierre_puerta"].dt.strftime("%H:%M"), "Sin dato")
+                        df_dd["Espera"] = [f"{int(round(max(0.0, v)))} m" if ok else "Sin dato" for v, ok in zip(_esp_dd, _ok_pdd)]
+                        df_dd["Descarga"] = [f"{int(round(v))} m" if ok else "Sin dato" for v, ok in zip(_desc_dd, _ok_pdd)]
+                        df_dd["Post Desc."] = [f"{int(round(max(0.0, v)))} m" if ok else "Sin dato" for v, ok in zip(_egr_dd, _ok_pdd)]
+                    else:
+                        for _c_dd in ["Ini. Desc.", "Fin Desc.", "Espera", "Descarga", "Post Desc."]:
+                            df_dd[_c_dd] = "Sin dato"
+
+                    st.caption(f"Mostrando **{len(df_dd):,}** visitas para el cuadrante seleccionado (ordenadas de mayor a menor estadía).")
+                    st.dataframe(
+                        df_dd.sort_values("_est_dd", ascending=False).head(1500)[[
+                            "Fecha", "CD", "Tienda_Cod", "Localidad", "Interno", "Tipo_Vehiculo", "Total",
+                            "Llegada", "Ini. Desc.", "Fin Desc.", "Salida", "Espera", "Descarga", "Post Desc.",
+                        ]].rename(columns={"Tienda_Cod": "Tienda", "Tipo_Vehiculo": "Camión"}),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
                 else:
                     st.info("No hay estadías para los filtros seleccionados en Franjas Horarias.")
 
@@ -7986,7 +8055,7 @@ with tab5:
                         margin=dict(l=20, r=20, t=42, b=20),
                         yaxis=dict(title="Horas", range=[0, float(max_dur_v) + 1.0], dtick=2),
                         xaxis=dict(tickangle=-35 if len(v_ok_int) > 10 else 0),
-                        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+                        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, traceorder="normal"),
                         hovermode="closest",
                     )
                     st.plotly_chart(fig_line_v, use_container_width=True)
@@ -8993,7 +9062,7 @@ with tab6:
                             height=380,
                             margin=dict(l=15, r=15, t=45, b=20),
                             xaxis=dict(tickangle=-35 if len(agg_r1_t) > 10 else 0),
-                            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+                            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, traceorder="normal"),
                         )
                         fig_r1_ev.update_yaxes(title_text="Cantidad de Jornadas", secondary_y=False)
                         fig_r1_ev.update_yaxes(title_text="% Rotación 2", range=[0, 115], showgrid=False, secondary_y=True)
