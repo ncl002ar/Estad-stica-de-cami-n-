@@ -269,7 +269,7 @@ def _build_zona_lookup(zona_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, _schema_v: int = 64):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, _schema_v: int = 65):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -2702,7 +2702,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v64")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v65")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -5884,15 +5884,21 @@ with tab3:
             with tm_cd_col:
                 tm_cds_ms = st.multiselect("CD(s):", options=_tm_cds_opts, default=[], placeholder="Todos", key="s3_tm_cds_ms")
             with tm_tv_col:
-                tm_tv_sel = st.selectbox("Tipo de Viaje:", options=["Todos", "1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas"], index=0, key="s3_tm_tv_sel")
+                tm_tv_ms = st.multiselect(
+                    "Tipo de Viaje:",
+                    options=["1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas"],
+                    default=["1 tienda", "2 tiendas", "3 tiendas"],
+                    placeholder="Todos",
+                    key="s3_tm_tv_ms",
+                )
             with tm_cat_col:
                 tm_cat_sel = st.selectbox("Categoría:", options=["Todas", "Cercana", "Lejana"], index=0, key="s3_tm_cat_sel")
 
-            df_tm = st_clean_s3.copy()
+            df_tm = st_clean_s3
             if tm_cds_ms:
                 df_tm = df_tm[df_tm["Operacion"].astype(int).astype(str).isin(set(str(x) for x in tm_cds_ms))]
-            if tm_tv_sel != "Todos":
-                df_tm = df_tm[df_tm["Tipo_Viaje"].astype(str) == str(tm_tv_sel)]
+            if tm_tv_ms:
+                df_tm = df_tm[df_tm["Tipo_Viaje"].astype(str).isin(set(str(x) for x in tm_tv_ms))]
             if tm_cat_sel != "Todas":
                 df_tm = df_tm[df_tm["Categoria"].astype(str) == str(tm_cat_sel)]
 
@@ -5958,7 +5964,7 @@ with tab3:
                 "Est. ≤60 min": ("_le60", "sum"),
                 "Est. >60 min": ("_gt60", "sum"),
                 "Med.(min)": ("Tiempo de Estadia", "median"),
-                "P90(min)": ("Tiempo de Estadia", lambda s: float(np.percentile(s.dropna(), 90)) if len(s.dropna()) else 0.0),
+                "P90(min)": ("Tiempo de Estadia", lambda s: s.quantile(0.9)),
                 "Espera(min)": ("_esp_tm", "median"),
                 "Desc.(min)": ("_desc_tm", "median"),
                 "Post(min)": ("_egr_tm", "median"),
@@ -5991,11 +5997,29 @@ with tab3:
                 _worst_df = _hr_filt.sort_values("_med", ascending=False).drop_duplicates(_gkeys, keep="first")
 
                 if tm_nivel == "Por Localidad":
-                    _best_df["Mejor Franja"] = _best_df.apply(lambda r: f"{int(r['_hr_tm']):02d}h ({int(round(r['_med']))} min · {int(r['_cnt'])} vis. · {int(r['_tdas'])} tdas.)", axis=1)
-                    _worst_df["_w_str"] = _worst_df.apply(lambda r: f"{int(r['_hr_tm']):02d}h ({int(round(r['_med']))} min · {int(r['_cnt'])} vis. · {int(r['_tdas'])} tdas.)", axis=1)
+                    _best_df["Mejor Franja"] = (
+                        _best_df["_hr_tm"].astype(int).astype(str).str.zfill(2) + "h ("
+                        + _best_df["_med"].round(0).astype(int).astype(str) + " min · "
+                        + _best_df["_cnt"].astype(int).astype(str) + " vis. · "
+                        + _best_df["_tdas"].astype(int).astype(str) + " tdas.)"
+                    )
+                    _worst_df["_w_str"] = (
+                        _worst_df["_hr_tm"].astype(int).astype(str).str.zfill(2) + "h ("
+                        + _worst_df["_med"].round(0).astype(int).astype(str) + " min · "
+                        + _worst_df["_cnt"].astype(int).astype(str) + " vis. · "
+                        + _worst_df["_tdas"].astype(int).astype(str) + " tdas.)"
+                    )
                 else:
-                    _best_df["Mejor Franja"] = _best_df.apply(lambda r: f"{int(r['_hr_tm']):02d}h ({int(round(r['_med']))} min · {int(r['_cnt'])} vis.)", axis=1)
-                    _worst_df["_w_str"] = _worst_df.apply(lambda r: f"{int(r['_hr_tm']):02d}h ({int(round(r['_med']))} min · {int(r['_cnt'])} vis.)", axis=1)
+                    _best_df["Mejor Franja"] = (
+                        _best_df["_hr_tm"].astype(int).astype(str).str.zfill(2) + "h ("
+                        + _best_df["_med"].round(0).astype(int).astype(str) + " min · "
+                        + _best_df["_cnt"].astype(int).astype(str) + " vis.)"
+                    )
+                    _worst_df["_w_str"] = (
+                        _worst_df["_hr_tm"].astype(int).astype(str).str.zfill(2) + "h ("
+                        + _worst_df["_med"].round(0).astype(int).astype(str) + " min · "
+                        + _worst_df["_cnt"].astype(int).astype(str) + " vis.)"
+                    )
 
                 _bw_df = _best_df[_gkeys + ["_hr_tm", "Mejor Franja"]].merge(
                     _worst_df[_gkeys + ["_hr_tm", "_w_str"]].rename(columns={"_hr_tm": "_hr_w"}),
