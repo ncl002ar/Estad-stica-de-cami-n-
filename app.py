@@ -269,7 +269,7 @@ def _build_zona_lookup(zona_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, _schema_v: int = 56):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, _schema_v: int = 57):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -1976,7 +1976,7 @@ def _rank_tiendas_s3_cached(
     df_all_s3: pd.DataFrame,
     st_clean_s3: pd.DataFrame,
     min_vis_rk: int,
-    filtro_cd_rk: str,
+    filtro_cds_rk: tuple,
     filtro_tv_rk: str,
     filtro_cat_rk: str,
 ) -> pd.DataFrame:
@@ -1991,8 +1991,8 @@ def _rank_tiendas_s3_cached(
         "Mediana Est. (min)",
         "P90 Est. (min)",
         "Mediana del Segmento (min)",
-        "Base Segmento (Tiendas / Registros)",
         "Demora Extra (min)",
+        "Base Segmento (Tiendas / Registros)",
     ]
     if st_clean_s3.empty:
         return pd.DataFrame(columns=cols_out)
@@ -2016,8 +2016,9 @@ def _rank_tiendas_s3_cached(
 
     # Conteo de Visitas Totales (todas las paradas en el periodo/filtros, antes de limpieza de estadía)
     tot_base = df_all_s3.copy()
-    if filtro_cd_rk != "Todos":
-        tot_base = tot_base[tot_base["Operacion"].astype(int).astype(str) == str(filtro_cd_rk)]
+    if filtro_cds_rk:
+        _cds_rk_set = set(str(x) for x in filtro_cds_rk)
+        tot_base = tot_base[tot_base["Operacion"].astype(int).astype(str).isin(_cds_rk_set)]
     if filtro_tv_rk != "Todos":
         tot_base = tot_base[tot_base["Tipo_Viaje"] == filtro_tv_rk]
     if filtro_cat_rk != "Todas":
@@ -2029,8 +2030,9 @@ def _rank_tiendas_s3_cached(
     )
 
     rk_base = st_clean_s3.copy()
-    if filtro_cd_rk != "Todos":
-        rk_base = rk_base[rk_base["Operacion"].astype(int).astype(str) == str(filtro_cd_rk)]
+    if filtro_cds_rk:
+        _cds_rk_set2 = set(str(x) for x in filtro_cds_rk)
+        rk_base = rk_base[rk_base["Operacion"].astype(int).astype(str).isin(_cds_rk_set2)]
     if filtro_tv_rk != "Todos":
         rk_base = rk_base[rk_base["Tipo_Viaje"] == filtro_tv_rk]
     if filtro_cat_rk != "Todas":
@@ -2700,7 +2702,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v56")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v57")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -5532,26 +5534,31 @@ with tab3:
                 df_frj = df_plot_s3[df_plot_s3["dt_ini_real"].notna()].copy()
                 df_frj["Hora_Entrada"] = df_frj["dt_ini_real"].dt.hour
 
-                # Filtros combinables: CD(s), Provincia, Localidad (cascada), Tienda e Interno
+                # Filtros combinables: CD(s), Categoría, Provincia, Localidad (cascada), Tienda e Interno
                 f_cd_opts = sorted(df_frj["Operacion"].astype(str).str.replace("^CD ", "", regex=True).unique().tolist())
-                frj_f0, frj_f1, frj_f2, frj_f3, frj_f4 = st.columns([0.9, 0.95, 1.0, 0.8, 0.8])
+                frj_f0, frj_fc, frj_f1, frj_f2, frj_f3, frj_f4 = st.columns([0.9, 0.78, 0.9, 0.95, 0.75, 0.75])
                 with frj_f0:
                     frj_cds_ms = st.multiselect("CD(s):", options=f_cd_opts, default=[], placeholder="Todos los CDs", key="s3_frj_cds_ms")
                 if frj_cds_ms:
                     _f_cd_set = set(str(x) for x in frj_cds_ms)
-                    df_frj = df_frj[df_frj["Operacion"].astype(str).str.replace("^CD ", "", regex=True).isin(_f_cd_set)].copy()
+                    df_frj = df_frj[df_frj["Operacion"].astype(str).str.replace("^CD ", "", regex=True).isin(_f_cd_set)]
+
+                with frj_fc:
+                    frj_cat_sel = st.selectbox("Categoría:", options=["Todas", "Cercana", "Lejana"], index=0, key="s3_frj_cat_sel")
+                if frj_cat_sel != "Todas":
+                    df_frj = df_frj[df_frj["Categoria"].astype(str) == str(frj_cat_sel)]
 
                 f_prov_opts = ["Todas"] + sorted([p for p in df_frj["Provincia"].dropna().astype(str).unique().tolist() if p and p != "nan"])
                 with frj_f1:
                     frj_prov_sel = st.selectbox("Provincia:", options=f_prov_opts, index=0, key="s3_frj_prov_sel")
                 if frj_prov_sel != "Todas":
-                    df_frj = df_frj[df_frj["Provincia"].astype(str) == str(frj_prov_sel)].copy()
+                    df_frj = df_frj[df_frj["Provincia"].astype(str) == str(frj_prov_sel)]
 
                 f_loc_opts = ["Todas"] + sorted([l for l in df_frj["Localidad"].dropna().astype(str).unique().tolist() if l and l != "nan"])
                 with frj_f2:
                     frj_loc_sel = st.selectbox("Localidad:", options=f_loc_opts, index=0, key="s3_frj_loc_sel")
                 if frj_loc_sel != "Todas":
-                    df_frj = df_frj[df_frj["Localidad"].astype(str) == str(frj_loc_sel)].copy()
+                    df_frj = df_frj[df_frj["Localidad"].astype(str) == str(frj_loc_sel)]
 
                 f_tda_opts = ["Todas"] + sorted(
                     [t for t in df_frj["Tienda_Cod"].dropna().astype(str).unique().tolist() if t and t != "nan"],
@@ -5560,7 +5567,7 @@ with tab3:
                 with frj_f3:
                     frj_tda_sel = st.selectbox("Tienda:", options=f_tda_opts, index=0, key="s3_frj_tda_sel")
                 if frj_tda_sel != "Todas":
-                    df_frj = df_frj[df_frj["Tienda_Cod"].astype(str) == str(frj_tda_sel)].copy()
+                    df_frj = df_frj[df_frj["Tienda_Cod"].astype(str) == str(frj_tda_sel)]
 
                 f_int_opts = ["Todos"] + sorted(
                     [i for i in df_frj["Interno"].dropna().astype(str).unique().tolist() if i and i != "nan"],
@@ -5569,7 +5576,7 @@ with tab3:
                 with frj_f4:
                     frj_int_sel = st.selectbox("Interno:", options=f_int_opts, index=0, key="s3_frj_int_sel")
                 if frj_int_sel != "Todos":
-                    df_frj = df_frj[df_frj["Interno"].astype(str) == str(frj_int_sel)].copy()
+                    df_frj = df_frj[df_frj["Interno"].astype(str) == str(frj_int_sel)]
 
                 frj_c1, frj_c2 = st.columns([1.35, 0.85])
                 with frj_c1:
@@ -5640,8 +5647,14 @@ with tab3:
                             textfont=dict(size=9.5),
                             xgap=2,
                             ygap=2,
-                            colorscale="RdYlGn_r" if frj_met_lbl.startswith("Mediana") else "Blues",
-                            colorbar=dict(title="Min" if frj_met_lbl.startswith("Mediana") else "Visitas"),
+                            colorscale=(
+                                [[0.0, "#15803d"], [0.45, "#4ade80"], [0.5, "#facc15"], [0.75, "#fb923c"], [1.0, "#dc2626"]]
+                                if frj_met_lbl.startswith("Mediana")
+                                else "Blues"
+                            ),
+                            zmin=30 if frj_met_lbl.startswith("Mediana") else None,
+                            zmax=90 if frj_met_lbl.startswith("Mediana") else None,
+                            colorbar=dict(title="Min (60m→90m+)" if frj_met_lbl.startswith("Mediana") else "Visitas"),
                             customdata=cdata_frj,
                             hovertemplate=(
                                 "<b>%{y} — Hora %{x}</b><br>"
@@ -5699,7 +5712,7 @@ with tab3:
                     st.dataframe(frj_tbl_acc, use_container_width=True, hide_index=True)
 
                     # Drill-down operativo: elegir exactamente el cuadrante (Grupo + Hora de Entrada) que se ve en rojo
-                    st.markdown("##### 🔍 Drill-Down de Cuadrante (¿Qué pasó exactamente en esa zona y horario?)")
+                    st.markdown("##### 🔍 Detalle de mapa de calor")
                     dd_c1, dd_c2 = st.columns([1.2, 0.8])
                     grp_opts_dd = ["Todos"] + frj_tbl_acc["Grupo"].tolist()
                     hr_opts_dd = ["Todas"] + [f"{int(h):02d}h" for h in sorted(df_frj["Hora_Entrada"].dropna().unique().tolist())]
@@ -5764,19 +5777,20 @@ with tab3:
                 "mostrando el segmento exacto contra el que se compara y las **Visitas Totales** vs. **Visitas Limpias**."
             )
 
-            cds_rk_opts = ["Todos"] + (
+            cds_rk_opts = (
                 sorted(st_clean_s3["Operacion"].dropna().astype(int).astype(str).unique().tolist())
                 if not st_clean_s3.empty
                 else []
             )
 
-            rk_c0, rk_c1, rk_c2, rk_c3, rk_c4 = st.columns([0.85, 0.85, 0.95, 1.25, 1.0])
+            rk_c0, rk_c1, rk_c2, rk_c3, rk_c4 = st.columns([1.05, 0.75, 0.85, 1.15, 0.9])
             with rk_c0:
-                filtro_cd_rk = st.selectbox(
-                    "Filtrar por CD:",
+                filtro_cds_rk_ms = st.multiselect(
+                    "Filtrar por CD(s):",
                     options=cds_rk_opts,
-                    index=0,
-                    key="s3_cd_rk",
+                    default=[],
+                    placeholder="Todos los CDs",
+                    key="s3_cd_rk_ms",
                 )
             with rk_c1:
                 top_n_rk = st.selectbox(
@@ -5824,7 +5838,7 @@ with tab3:
                 dq_stores_filt,
                 st_clean_s3,
                 int(min_vis_rk),
-                filtro_cd_rk,
+                tuple(sorted(filtro_cds_rk_ms)),
                 filtro_tv_rk,
                 filtro_cat_rk,
             )
@@ -5989,16 +6003,18 @@ with tab3:
             key="t3_rk_tiendas",
             placeholder="🔍 Buscar código de tienda, CD, tipo de viaje o categoría...",
             column_config={
-                "% Represent.": st.column_config.NumberColumn(
-                    "% Represent.",
-                    help="Visitas Limpias / Visitas Totales",
-                    format="%.1f%%",
-                ),
-                "Demora Extra (min)": st.column_config.NumberColumn(
-                    "Demora Extra (min)",
-                    help="Diferencia en minutos contra la Mediana del Segmento",
-                    format="%+.1f min",
-                ),
+                "CD": st.column_config.TextColumn("CD", width=48),
+                "Tienda": st.column_config.TextColumn("Tda", width=54),
+                "Tipo Viaje Ppal.": st.column_config.TextColumn("Viaje", width=96),
+                "Categoría": st.column_config.TextColumn("Cat.", width=68),
+                "Visitas Totales": st.column_config.NumberColumn("Tot.", format="%d", width=48),
+                "Visitas Limpias": st.column_config.NumberColumn("Limp.", format="%d", width=48),
+                "% Represent.": st.column_config.NumberColumn("% Rep.", help="Visitas Limpias / Visitas Totales", format="%.1f%%", width=66),
+                "Mediana Est. (min)": st.column_config.NumberColumn("Med.(m)", format="%d", width=64),
+                "P90 Est. (min)": st.column_config.NumberColumn("P90(m)", format="%d", width=60),
+                "Mediana del Segmento (min)": st.column_config.NumberColumn("Seg.(m)", format="%.1f", width=64),
+                "Demora Extra (min)": st.column_config.NumberColumn("Extra(m)", help="Diferencia en minutos contra la Mediana del Segmento", format="%+.1f", width=72),
+                "Base Segmento (Tiendas / Registros)": st.column_config.TextColumn("Base Segmento", width=155),
             },
         )
 
