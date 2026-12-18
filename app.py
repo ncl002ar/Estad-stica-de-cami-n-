@@ -269,7 +269,7 @@ def _build_zona_lookup(zona_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, _schema_v: int = 62):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, _schema_v: int = 63):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -2702,7 +2702,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v62")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v63")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -5853,27 +5853,27 @@ with tab3:
 
         @_ui_fragment
         def _render_s3_tabla_maestra_tiendas_fragment():
-            st.markdown("### 4. Tabla Maestra de Tiendas (Perfil Operativo)")
+            st.markdown("### 4. Tabla Maestra de Tiendas y Localidades (Perfil Operativo)")
             st.caption(
-                "Una fila por **Tienda** o por **Tienda - CD**, con el perfil completo de visitas, cumplimiento de `≤ 60 min`, "
-                "medianas de **Espera**, **Descarga**, **Post Descarga** y **Tiempo Muerto** (`Espera + Post Desc.`)."
+                "Una fila por **Tienda - CD**, **Solo Tienda (consolidada)** o **Por Localidad**, con el detalle de **estadías** (`≤ 60m` vs. `> 60m`), "
+                "foco en **`% Est. >60m`**, **Mejor / Peor Franja horaria**, y medianas de **Espera**, **Descarga**, **Post Descarga** y **Tiempo Muerto** (`Espera + Post Desc.`)."
             )
             if st_clean_s3.empty:
-                st.info("No hay estadías limpias para armar la Tabla Maestra de Tiendas.")
+                st.info("No hay estadías limpias para armar la Tabla Maestra.")
                 return
 
-            tm_modo_col, tm_cd_col, tm_tv_col, tm_cat_col = st.columns([1.05, 0.9, 0.95, 0.75])
+            tm_modo_col, tm_cd_col, tm_tv_col, tm_cat_col = st.columns([1.35, 0.85, 0.9, 0.7])
             with tm_modo_col:
                 tm_nivel = st.radio(
                     "Nivel de detalle:",
-                    options=["Tienda - CD", "Solo Tienda (consolidada)"],
+                    options=["Tienda - CD", "Solo Tienda (consolidada)", "Por Localidad"],
                     index=0,
                     horizontal=True,
                     key="s3_tm_nivel_radio",
                 )
             _tm_cds_opts = sorted(st_clean_s3["Operacion"].dropna().astype(int).astype(str).unique().tolist())
             with tm_cd_col:
-                tm_cds_ms = st.multiselect("CD(s):", options=_tm_cds_opts, default=[], placeholder="Todos los CDs", key="s3_tm_cds_ms")
+                tm_cds_ms = st.multiselect("CD(s):", options=_tm_cds_opts, default=[], placeholder="Todos", key="s3_tm_cds_ms")
             with tm_tv_col:
                 tm_tv_sel = st.selectbox("Tipo de Viaje:", options=["Todos", "1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas"], index=0, key="s3_tm_tv_sel")
             with tm_cat_col:
@@ -5914,6 +5914,7 @@ with tab3:
                 return
 
             df_tm = df_tm.copy()
+            df_tm["_hr_tm"] = df_tm["dt_ini_real"].dt.hour if "dt_ini_real" in df_tm.columns else np.nan
             _has_p_tm = ("dt_apertura_puerta" in df_tm.columns) and ("dt_cierre_puerta" in df_tm.columns)
             if _has_p_tm:
                 _esp_tm = (df_tm["dt_apertura_puerta"] - df_tm["dt_ini_real"]).dt.total_seconds() / 60.0
@@ -5929,47 +5930,112 @@ with tab3:
                     df_tm[_c] = np.nan
 
             df_tm["_cd_s"] = df_tm["Operacion"].astype(int).astype(str)
-            grp_keys_tm = ["Tienda_Cod", "_cd_s"] if tm_nivel == "Tienda - CD" else ["Tienda_Cod"]
+
+            def _franja_stats(_df_g: pd.DataFrame) -> tuple[str, str]:
+                _sub_h = _df_g.dropna(subset=["_hr_tm", "Tiempo de Estadia"])
+                if _sub_h.empty:
+                    return "S/D", "S/D"
+                _hs = _sub_h.groupby("_hr_tm")["Tiempo de Estadia"].agg(["count", "median"])
+                _hs_val = _hs[_hs["count"] >= 3]
+                if _hs_val.empty:
+                    _hs_val = _hs
+                _best = _hs_val.sort_values("median", ascending=True).head(1)
+                _worst = _hs_val.sort_values("median", ascending=False).head(1)
+                _b_str = f"{int(_best.index[0]):02d}h ({int(round(_best['median'].iloc[0]))}m · {int(_best['count'].iloc[0])}v)"
+                _w_str = f"{int(_worst.index[0]):02d}h ({int(round(_worst['median'].iloc[0]))}m · {int(_worst['count'].iloc[0])}v)"
+                return _b_str, _w_str
 
             rows_tm = []
-            for _k, _g in df_tm.groupby(grp_keys_tm):
-                _tda_v = str(_k[0]) if isinstance(_k, tuple) else str(_k)
-                _cd_v = str(_k[1]) if isinstance(_k, tuple) else " / ".join(sorted(_g["_cd_s"].unique().tolist()))
-                _s_e = _g["Tiempo de Estadia"].dropna()
-                _n_v = int(len(_s_e))
-                _lt60 = int((_s_e <= 60).sum())
-                _gt60 = _n_v - _lt60
-                _esp_s = _g["_esp_tm"].dropna()
-                _desc_s = _g["_desc_tm"].dropna()
-                _egr_s = _g["_egr_tm"].dropna()
-                _mu_s = _g["_muerto_tm"].dropna()
-                rows_tm.append({
-                    "Tienda": _tda_v,
-                    "CD": _cd_v,
-                    "Localidad": str(_g["Localidad"].iloc[0]),
-                    "Provincia": str(_g["Provincia"].iloc[0]),
-                    "Visitas": _n_v,
-                    "<=60m": _lt60,
-                    ">60m": _gt60,
-                    "% <=60m": round(_lt60 / _n_v * 100, 1) if _n_v > 0 else 0.0,
-                    "Med.(m)": round(float(_s_e.median()), 0) if _n_v > 0 else 0.0,
-                    "P90(m)": round(float(np.percentile(_s_e, 90)), 0) if _n_v > 0 else 0.0,
-                    "Espera(m)": round(float(_esp_s.median()), 0) if not _esp_s.empty else None,
-                    "Desc.(m)": round(float(_desc_s.median()), 0) if not _desc_s.empty else None,
-                    "Post(m)": round(float(_egr_s.median()), 0) if not _egr_s.empty else None,
-                    "T.Muerto(m)": round(float(_mu_s.median()), 0) if not _mu_s.empty else None,
-                })
+            if tm_nivel == "Tienda - CD":
+                for (_tda_k, _cd_k), _g in df_tm.groupby(["Tienda_Cod", "_cd_s"]):
+                    _s_e = _g["Tiempo de Estadia"].dropna()
+                    _n_v = int(len(_s_e))
+                    _lt60 = int((_s_e <= 60).sum())
+                    _gt60 = _n_v - _lt60
+                    _esp_s, _desc_s, _egr_s, _mu_s = _g["_esp_tm"].dropna(), _g["_desc_tm"].dropna(), _g["_egr_tm"].dropna(), _g["_muerto_tm"].dropna()
+                    _b_f, _w_f = _franja_stats(_g)
+                    rows_tm.append({
+                        "Tienda": str(_tda_k),
+                        "CD": str(_cd_k),
+                        "Localidad": str(_g["Localidad"].iloc[0]),
+                        "Provincia": str(_g["Provincia"].iloc[0]),
+                        "Visitas": _n_v,
+                        "Est. ≤60m": _lt60,
+                        "Est. >60m": _gt60,
+                        "% Est. >60m": round(_gt60 / _n_v * 100, 1) if _n_v > 0 else 0.0,
+                        "Med.(m)": round(float(_s_e.median()), 0) if _n_v > 0 else 0.0,
+                        "P90(m)": round(float(np.percentile(_s_e, 90)), 0) if _n_v > 0 else 0.0,
+                        "Mejor Franja": _b_f,
+                        "Peor Franja": _w_f,
+                        "Espera(m)": round(float(_esp_s.median()), 0) if not _esp_s.empty else None,
+                        "Desc.(m)": round(float(_desc_s.median()), 0) if not _desc_s.empty else None,
+                        "Post(m)": round(float(_egr_s.median()), 0) if not _egr_s.empty else None,
+                        "T.Muerto(m)": round(float(_mu_s.median()), 0) if not _mu_s.empty else None,
+                    })
+                df_tm_out = pd.DataFrame(rows_tm).sort_values(["% Est. >60m", "Visitas"], ascending=[False, False]).reset_index(drop=True)
+            elif tm_nivel == "Solo Tienda (consolidada)":
+                for _tda_k, _g in df_tm.groupby("Tienda_Cod"):
+                    _s_e = _g["Tiempo de Estadia"].dropna()
+                    _n_v = int(len(_s_e))
+                    _lt60 = int((_s_e <= 60).sum())
+                    _gt60 = _n_v - _lt60
+                    _esp_s, _desc_s, _egr_s, _mu_s = _g["_esp_tm"].dropna(), _g["_desc_tm"].dropna(), _g["_egr_tm"].dropna(), _g["_muerto_tm"].dropna()
+                    _b_f, _w_f = _franja_stats(_g)
+                    rows_tm.append({
+                        "Tienda": str(_tda_k),
+                        "CD": " / ".join(sorted(_g["_cd_s"].unique().tolist())),
+                        "Localidad": str(_g["Localidad"].iloc[0]),
+                        "Provincia": str(_g["Provincia"].iloc[0]),
+                        "Visitas": _n_v,
+                        "Est. ≤60m": _lt60,
+                        "Est. >60m": _gt60,
+                        "% Est. >60m": round(_gt60 / _n_v * 100, 1) if _n_v > 0 else 0.0,
+                        "Med.(m)": round(float(_s_e.median()), 0) if _n_v > 0 else 0.0,
+                        "P90(m)": round(float(np.percentile(_s_e, 90)), 0) if _n_v > 0 else 0.0,
+                        "Mejor Franja": _b_f,
+                        "Peor Franja": _w_f,
+                        "Espera(m)": round(float(_esp_s.median()), 0) if not _esp_s.empty else None,
+                        "Desc.(m)": round(float(_desc_s.median()), 0) if not _desc_s.empty else None,
+                        "Post(m)": round(float(_egr_s.median()), 0) if not _egr_s.empty else None,
+                        "T.Muerto(m)": round(float(_mu_s.median()), 0) if not _mu_s.empty else None,
+                    })
+                df_tm_out = pd.DataFrame(rows_tm).sort_values(["% Est. >60m", "Visitas"], ascending=[False, False]).reset_index(drop=True)
+            else:
+                for _loc_k, _g in df_tm.groupby("Localidad"):
+                    _s_e = _g["Tiempo de Estadia"].dropna()
+                    _n_v = int(len(_s_e))
+                    _lt60 = int((_s_e <= 60).sum())
+                    _gt60 = _n_v - _lt60
+                    _esp_s, _desc_s, _egr_s, _mu_s = _g["_esp_tm"].dropna(), _g["_desc_tm"].dropna(), _g["_egr_tm"].dropna(), _g["_muerto_tm"].dropna()
+                    _b_f, _w_f = _franja_stats(_g)
+                    rows_tm.append({
+                        "Localidad": str(_loc_k),
+                        "Provincia": str(_g["Provincia"].iloc[0]),
+                        "Tiendas": int(_g["Tienda_Cod"].nunique()),
+                        "Visitas": _n_v,
+                        "Est. ≤60m": _lt60,
+                        "Est. >60m": _gt60,
+                        "% Est. >60m": round(_gt60 / _n_v * 100, 1) if _n_v > 0 else 0.0,
+                        "Med.(m)": round(float(_s_e.median()), 0) if _n_v > 0 else 0.0,
+                        "P90(m)": round(float(np.percentile(_s_e, 90)), 0) if _n_v > 0 else 0.0,
+                        "Mejor Franja": _b_f,
+                        "Peor Franja": _w_f,
+                        "Espera(m)": round(float(_esp_s.median()), 0) if not _esp_s.empty else None,
+                        "Desc.(m)": round(float(_desc_s.median()), 0) if not _desc_s.empty else None,
+                        "Post(m)": round(float(_egr_s.median()), 0) if not _egr_s.empty else None,
+                        "T.Muerto(m)": round(float(_mu_s.median()), 0) if not _mu_s.empty else None,
+                    })
+                df_tm_out = pd.DataFrame(rows_tm).sort_values(["Visitas", "% Est. >60m"], ascending=[False, False]).reset_index(drop=True)
 
-            df_tm_out = pd.DataFrame(rows_tm).sort_values(["Visitas", "Med.(m)"], ascending=[False, False]).reset_index(drop=True)
-            st.caption(f"Mostrando **{len(df_tm_out):,}** registros en la Tabla Maestra de Tiendas.")
+            st.caption(f"Mostrando **{len(df_tm_out):,}** registros en la Tabla Maestra ({tm_nivel}).")
             st.dataframe(
                 df_tm_out,
                 use_container_width=True,
                 hide_index=True,
                 column_config={
-                    "Tienda": st.column_config.TextColumn("Tienda", width=62),
-                    "CD": st.column_config.TextColumn("CD", width=62),
-                    "% <=60m": st.column_config.NumberColumn("% ≤60m", format="%.1f%%", width=68),
+                    "% Est. >60m": st.column_config.NumberColumn("% Est. >60m", format="%.1f%%", width=82),
+                    "Mejor Franja": st.column_config.TextColumn("Mejor Franja", help="Hora con menor mediana (prioriza horas con ≥3 visitas)"),
+                    "Peor Franja": st.column_config.TextColumn("Peor Franja", help="Hora con mayor mediana (prioriza horas con ≥3 visitas)"),
                     "Espera(m)": st.column_config.NumberColumn("Espera(m)", format="%d", width=72),
                     "Desc.(m)": st.column_config.NumberColumn("Desc.(m)", format="%d", width=72),
                     "Post(m)": st.column_config.NumberColumn("Post(m)", format="%d", width=68),
