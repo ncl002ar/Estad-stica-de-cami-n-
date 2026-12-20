@@ -25,6 +25,14 @@ except ImportError:
 # -----------------------------------------------------------------------------
 # ESTILOS VISUALES PARA TABLAS (SOLAPA 3)
 # -----------------------------------------------------------------------------
+_STD_DESC_BY_TV = {
+    "1 tienda": (45, 75),
+    "2 tiendas": (30, 50),
+    "3 tiendas": (25, 40),
+    "Rutas +3 tiendas": (20, 35),
+}
+
+
 def _style_detalle_estadias(df_show: pd.DataFrame):
     def _color_total(val):
         try:
@@ -47,18 +55,40 @@ def _style_detalle_estadias(df_show: pd.DataFrame):
         except Exception:
             return ""
 
+    def _apply_desc_by_tv(row):
+        styles = [""] * len(row)
+        if "Descarga" not in row.index:
+            return styles
+        idx_d = row.index.get_loc("Descarga")
+        try:
+            num = int(str(row["Descarga"]).replace(" min", "").strip())
+        except Exception:
+            return styles
+        tv = str(row["Viaje"]) if "Viaje" in row.index else "1 tienda"
+        lo, hi = _STD_DESC_BY_TV.get(tv, (30, 50))
+        if num <= lo:
+            styles[idx_d] = "background-color: #dcfce7; color: #166534; font-weight: 600;"
+        elif num <= hi:
+            styles[idx_d] = "background-color: #fef9c3; color: #854d0e; font-weight: 600;"
+        else:
+            styles[idx_d] = "background-color: #fee2e2; color: #991b1b; font-weight: 600;"
+        return styles
+
     styler = df_show.style
+    pin_cols = [c for c in ["Fecha", "CD", "Tienda"] if c in df_show.columns]
+    if pin_cols:
+        styler = styler.set_properties(subset=pin_cols, **{"font-weight": "700", "background-color": "#f1f5f9", "color": "#0f172a"})
     if "Total" in df_show.columns:
         styler = styler.map(_color_total, subset=["Total"])
     etapa_cols = [c for c in ["Espera", "Post Desc."] if c in df_show.columns]
     if etapa_cols:
         styler = styler.map(_color_muertos, subset=etapa_cols)
     if "Descarga" in df_show.columns:
-        styler = styler.set_properties(subset=["Descarga"], **{"background-color": "#f8fafc"})
+        styler = styler.apply(_apply_desc_by_tv, axis=1)
     return styler
 
 
-def _style_tabla_maestra(df_show: pd.DataFrame):
+def _style_tabla_maestra(df_show: pd.DataFrame, desc_std: tuple[int, int] = (30, 50)):
     def _color_med(val):
         try:
             num = float(val)
@@ -68,6 +98,20 @@ def _style_tabla_maestra(df_show: pd.DataFrame):
                 return "background-color: #fef9c3; color: #854d0e; font-weight: 700;"
             else:
                 return "background-color: #fee2e2; color: #991b1b; font-weight: 700;"
+        except Exception:
+            return ""
+
+    def _color_desc(val):
+        try:
+            if pd.isna(val):
+                return ""
+            num = float(val)
+            lo, hi = desc_std
+            if num <= lo:
+                return "background-color: #dcfce7; color: #166534; font-weight: 600;"
+            elif num <= hi:
+                return "background-color: #fef9c3; color: #854d0e; font-weight: 600;"
+            return "background-color: #fee2e2; color: #991b1b; font-weight: 600;"
         except Exception:
             return ""
 
@@ -84,9 +128,23 @@ def _style_tabla_maestra(df_show: pd.DataFrame):
         except Exception:
             return ""
 
-    styler = df_show.style
+    fmt_int_cols = {
+        c: "{:.0f}"
+        for c in ["Visitas", "Tiendas", "Est. ≤60 min", "Est. >60 min", "Med.(min)", "P90(min)", "Espera(min)", "Desc.(min)", "Post(min)", "T.Muerto(min)"]
+        if c in df_show.columns
+    }
+    styler = df_show.style.format(fmt_int_cols, na_rep="")
+    pin_cols = [c for c in ["Tienda", "CD", "Localidad"] if c in df_show.columns]
+    if "Tienda" in pin_cols:
+        styler = styler.set_properties(subset=["Tienda"], **{"font-weight": "700", "background-color": "#f1f5f9", "color": "#0f172a"})
+    elif "Localidad" in pin_cols:
+        styler = styler.set_properties(subset=["Localidad"], **{"font-weight": "700", "background-color": "#f1f5f9", "color": "#0f172a"})
+    if "CD" in df_show.columns:
+        styler = styler.set_properties(subset=["CD"], **{"font-weight": "600", "background-color": "#f8fafc"})
     if "Med.(min)" in df_show.columns:
         styler = styler.map(_color_med, subset=["Med.(min)"])
+    if "Desc.(min)" in df_show.columns:
+        styler = styler.map(_color_desc, subset=["Desc.(min)"])
     if "T.Muerto(min)" in df_show.columns:
         styler = styler.map(_color_muerto, subset=["T.Muerto(min)"])
     return styler
@@ -340,7 +398,7 @@ def _build_zona_lookup(zona_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, _schema_v: int = 67):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, _schema_v: int = 68):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -2773,7 +2831,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v67")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v68")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -6146,25 +6204,39 @@ with tab3:
 
             st.caption(f"Mostrando **{len(df_tm_out):,}** registros en la Tabla Maestra ({tm_nivel}). *`Mejor` y `Peor Franja` muestran solo los 2 extremos (las visitas restantes corresponden a las horas intermedias).*")
             _pin_col_tm = "Localidad" if tm_nivel == "Por Localidad" else "Tienda"
+            if len(tm_tv_ms) == 1:
+                _desc_std_tm = _STD_DESC_BY_TV.get(tm_tv_ms[0], (30, 50))
+            elif "1 tienda" in tm_tv_ms and len(tm_tv_ms) <= 2:
+                _desc_std_tm = (35, 60)
+            else:
+                _desc_std_tm = (30, 50)
             st.dataframe(
-                _style_tabla_maestra(df_tm_out),
+                _style_tabla_maestra(df_tm_out, desc_std=_desc_std_tm),
                 use_container_width=True,
                 hide_index=True,
                 column_config={
-                    _pin_col_tm: st.column_config.TextColumn(_pin_col_tm, pinned=True),
+                    _pin_col_tm: st.column_config.TextColumn(_pin_col_tm, pinned=True, width=58 if _pin_col_tm == "Tienda" else 120),
+                    "CD": st.column_config.TextColumn("CD", width=48),
+                    "Localidad": st.column_config.TextColumn("Localidad", width=110),
+                    "Provincia": st.column_config.TextColumn("Provincia", width=95),
+                    "Visitas": st.column_config.NumberColumn("Vis.", format="%d", width=46),
+                    "Est. ≤60 min": st.column_config.NumberColumn("≤60m", format="%d", width=48),
+                    "Est. >60 min": st.column_config.NumberColumn(">60m", format="%d", width=48),
                     "% Est. >60 min": st.column_config.ProgressColumn(
-                        "% Est. >60 min",
-                        format="%.1f%%",
+                        "% >60m",
+                        format="%.0f%%",
                         min_value=0,
                         max_value=100,
-                        width="small",
+                        width=76,
                     ),
-                    "Mejor Franja": st.column_config.TextColumn("Mejor Franja", help="Hora con menor mediana"),
-                    "Peor Franja": st.column_config.TextColumn("Peor Franja", help="Hora con mayor mediana"),
-                    "Espera(min)": st.column_config.NumberColumn("Espera(min)", format="%d", width=80),
-                    "Desc.(min)": st.column_config.NumberColumn("Desc.(min)", format="%d", width=78),
-                    "Post(min)": st.column_config.NumberColumn("Post(min)", format="%d", width=74),
-                    "T.Muerto(min)": st.column_config.NumberColumn("T.Muerto(min)", help="Mediana de (Espera + Post Descarga)", format="%d", width=90),
+                    "Med.(min)": st.column_config.NumberColumn("Med.", format="%d", width=48),
+                    "P90(min)": st.column_config.NumberColumn("P90", format="%d", width=48),
+                    "Mejor Franja": st.column_config.TextColumn("Mejor Franja", width=128, help="Hora con menor mediana"),
+                    "Peor Franja": st.column_config.TextColumn("Peor Franja", width=128, help="Hora con mayor mediana"),
+                    "Espera(min)": st.column_config.NumberColumn("Esp.", format="%d", width=48),
+                    "Desc.(min)": st.column_config.NumberColumn("Desc.", format="%d", width=48, help=f"Estándar actual: ≤{_desc_std_tm[0]}m verde | ≤{_desc_std_tm[1]}m amarillo | >{_desc_std_tm[1]}m rojo"),
+                    "Post(min)": st.column_config.NumberColumn("Post", format="%d", width=48),
+                    "T.Muerto(min)": st.column_config.NumberColumn("T.Mue.", help="Mediana de (Espera + Post Descarga)", format="%d", width=52),
                 },
             )
 
@@ -6427,9 +6499,10 @@ with tab3:
         st.divider()
         with st.expander("🔍 Ver Estadías Excluidas por Incongruencia (Auditoría de Limpieza Automática)", expanded=False):
             st.caption(
-                "Reglas aplicadas automáticamente antes del análisis: **1 tienda** (`15–240 min` Cercana / `15–360 min` Lejana), "
-                "**2 tiendas** (`10–180 min` Cercana / `10–300 min` Lejana), **3 tiendas** (`7–165 min` Cercana / `7–270 min` Lejana), "
-                "**Rutas +3 tiendas** (`5–150 min` Cercana / `5–240 min` Lejana) y exclusión de **solapamientos horarios**."
+                "Reglas aplicadas automáticamente **por Tipo de Viaje** (no es necesario distinguir Cercana vs. Lejana para el análisis operativo): "
+                "**1 tienda** (`15–240 min`), **2 tiendas** (`10–180 min`), **3 tiendas** (`7–165 min`), **Rutas +3 tiendas** (`5–150 min`). "
+                "**¿Qué es un `Solapamiento horario`?** Ocurre cuando el GPS registra que el camión **entró a la tienda siguiente antes de haber salido de la anterior** "
+                "(con >1 min de superposición), por ejemplo por geocercas pegadas o salto de señal."
             )
             st_vis_all_e = dq_stores_filt[dq_stores_filt["visita_efectiva"]].copy()
             if not st_vis_all_e.empty:
@@ -6472,8 +6545,8 @@ with tab3:
                 df_ex_s3["Estadía (min)"] = df_ex_s3["Tiempo de Estadia"].round(0)
                 st.caption(f"Total estadías excluidas: **{len(df_ex_s3):,}**")
                 st.dataframe(
-                    df_ex_s3[["Fecha", "CD", "Tienda_Cod", "Localidad", "Interno", "Tipo_Viaje", "Categoria", "Estadía (min)", "Motivo"]].head(2000).rename(
-                        columns={"Tienda_Cod": "Tienda", "Tipo_Viaje": "Tipo de Viaje", "Categoria": "Categoría"}
+                    df_ex_s3[["Fecha", "CD", "Ref_Clean", "Tienda_Cod", "Localidad", "Interno", "Tipo_Viaje", "Categoria", "Estadía (min)", "Motivo"]].head(2000).rename(
+                        columns={"Ref_Clean": "Contador Transp.", "Tienda_Cod": "Tienda", "Tipo_Viaje": "Tipo de Viaje", "Categoria": "Categoría"}
                     ),
                     use_container_width=True,
                     hide_index=True,
