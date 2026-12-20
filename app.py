@@ -486,7 +486,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 72):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 74):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -2928,7 +2928,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v72")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v74")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -6836,16 +6836,25 @@ with tab4:
         _tr_kpi = tr_raw_s4 if s4_cat_top == "Todas" else tr_raw_s4[tr_raw_s4["Categoria"] == s4_cat_top]
 
         # KPIs Macro claros y directos
+        _n_tot_kpi = int(len(_tr_kpi))
         _n_sial_used = int((_tr_kpi["Fuente_CD"] == "SIAL").sum())
         _n_unigis_used = int((_tr_kpi["Fuente_CD"] == "UNIGIS").sum()) + int((_tr_kpi["Fuente_CD"] == "SIAL desc. → UNIGIS").sum())
         _n_cd_valid = int(_tr_kpi["Estadia_CD_Final"].notna().sum())
-        _pct_sial = (_n_sial_used / _n_cd_valid * 100) if _n_cd_valid > 0 else 0.0
-        _pct_uni = (_n_unigis_used / _n_cd_valid * 100) if _n_cd_valid > 0 else 0.0
+        _n_cd_sindato = max(0, _n_tot_kpi - _n_cd_valid)
+        _pct_sial = (_n_sial_used / _n_tot_kpi * 100) if _n_tot_kpi > 0 else 0.0
+        _pct_uni = (_n_unigis_used / _n_tot_kpi * 100) if _n_tot_kpi > 0 else 0.0
+        _pct_sindato = (_n_cd_sindato / _n_tot_kpi * 100) if _n_tot_kpi > 0 else 0.0
         _med_cd_s4 = float(_tr_kpi["Estadia_CD_Final"].median()) if _n_cd_valid > 0 else 0.0
         _med_1ra_kpi = float(_df_1ra_kpi["Tiempo_CD_1ra_min"].median()) if not _df_1ra_kpi.empty else 0.0
         _med_vel_1ra = float(_df_1ra_kpi["Vel_1ra_kmh"].median()) if not _df_1ra_kpi.empty else 0.0
 
-        k4_1, k4_2, k4_3, k4_4 = st.columns(4)
+        # Retorno al CD (UNIGIS) KPI
+        _df_ret_kpi = _tr_kpi[(~_tr_kpi["obs_err_fin"]) & (_tr_kpi["KMS_Retorno"].fillna(0) >= _MIN_DIST_S4) & (_tr_kpi["Tiempo_Retorno"].fillna(0) > 0) & (_tr_kpi["Tiempo_Retorno"].fillna(0) <= 480)]
+        _n_ret_kpi = int(len(_df_ret_kpi))
+        _pct_ret_kpi = (_n_ret_kpi / _n_tot_kpi * 100) if _n_tot_kpi > 0 else 0.0
+        _med_ret_kpi = float(_df_ret_kpi["Tiempo_Retorno"].median()) if _n_ret_kpi > 0 else 0.0
+
+        k4_1, k4_2, k4_3, k4_4, k4_5 = st.columns(5)
         with k4_1:
             st.markdown(
                 _kpi_card_html(
@@ -6883,10 +6892,21 @@ with tab4:
             st.markdown(
                 _kpi_card_html(
                     "Origen del Dato en CD",
-                    f"{_pct_sial:.1f}% SIAL",
-                    f"SIAL: {_fmt_int(_n_sial_used)} | UNIGIS: {_fmt_int(_n_unigis_used)} ({_pct_uni:.1f}%)",
-                    "#0f172a",
-                    f"Solapamientos SIAL descartados: <b>{_fmt_int(int(_sial_solape.sum()))}</b>",
+                    f"{_pct_sindato:.1f}% s/dato",
+                    f"SIAL: {_fmt_int(_n_sial_used)} ({_pct_sial:.1f}%) | UNIGIS: {_fmt_int(_n_unigis_used)} ({_pct_uni:.1f}%)",
+                    "#dc2626" if _pct_sindato > 25 else "#0f172a",
+                    f"Sin dato válido: <b>{_fmt_int(_n_cd_sindato)}</b> · Solap. SIAL desc.: <b>{_fmt_int(int(_sial_solape.sum()))}</b>",
+                ),
+                unsafe_allow_html=True,
+            )
+        with k4_5:
+            st.markdown(
+                _kpi_card_html(
+                    f"Retorno al CD ({s4_cat_top})",
+                    f"{_med_ret_kpi:.0f} min",
+                    f"{_fmt_int(_n_ret_kpi)} / {_fmt_int(_n_tot_kpi)} viajes ({_pct_ret_kpi:.1f}%)",
+                    "#7c3aed",
+                    "Mediana UNIGIS con cierre válido",
                 ),
                 unsafe_allow_html=True,
             )
@@ -7013,8 +7033,10 @@ with tab4:
             with m_l:
                 st.dataframe(piv_kt.reset_index().rename(columns={"_rango_km": "Rango km"}), use_container_width=True, hide_index=True)
             with m_r:
-                fig_kt = go.Figure(data=go.Heatmap(z=piv_kt.values, x=_rl, y=_km_ord, text=piv_kt.values, texttemplate="%{text}", colorscale="Blues", showscale=False))
-                fig_kt.update_layout(height=220, margin=dict(l=10, r=10, t=20, b=10))
+                _df_cd_hm = df_tplot.assign(_cd_lbl="CD " + df_tplot["Operacion"].astype(int).astype(str))
+                _piv_cd_rt = pd.crosstab(_df_cd_hm["_cd_lbl"], _df_cd_hm["_rango_t"]).reindex(columns=_rl, fill_value=0)
+                fig_kt = go.Figure(data=go.Heatmap(z=_piv_cd_rt.values, x=_rl, y=_piv_cd_rt.index.tolist(), text=_piv_cd_rt.values, texttemplate="%{text}", colorscale="Blues", showscale=False))
+                fig_kt.update_layout(title=dict(text="Viajes por CD × Rango de tiempo", font=dict(size=12), y=0.98, yanchor="top"), height=220, margin=dict(l=10, r=10, t=30, b=10))
                 st.plotly_chart(fig_kt, use_container_width=True)
 
             # Tabla Detalle (solo CD→1ª Tienda con máximo contexto)
@@ -7070,6 +7092,47 @@ with tab4:
                     },
                 )
                 st.caption("*Los kilómetros y la velocidad provienen de UNIGIS. El tiempo usa la salida real de SIAL cuando está disponible; si no, usa UNIGIS.*")
+
+                # Mapa de calor Localidad × Franja horaria de salida del CD
+                st.markdown("#### 🕒 Localidad × Franja Horaria de Salida del CD")
+                st.caption("Mediana en minutos de traslado **`CD → 1ª Tienda`** según la hora de salida del CD (Top 15 localidades por volumen).")
+                _hm_1 = df_tplot.dropna(subset=["_loc_1ra", "dt_fin_cd_Final", "Tiempo_CD_1ra_min"]).copy()
+                if not _hm_1.empty:
+                    _hm_1["_hr_sal"] = _hm_1["dt_fin_cd_Final"].dt.hour
+                    _top_locs_hm = _hm_1["_loc_1ra"].value_counts().head(15).index.tolist()
+                    _hm_1 = _hm_1[_hm_1["_loc_1ra"].isin(_top_locs_hm)]
+                    _piv_loc_hr = _hm_1.pivot_table(index="_loc_1ra", columns="_hr_sal", values="Tiempo_CD_1ra_min", aggfunc="median").round(0)
+                    _piv_loc_cnt = _hm_1.pivot_table(index="_loc_1ra", columns="_hr_sal", values="Tiempo_CD_1ra_min", aggfunc="count").fillna(0).astype(int)
+                    _x_hrs_1 = [f"{int(h):02d}h" for h in _piv_loc_hr.columns]
+                    _txt_hm1 = [
+                        [f"{int(_piv_loc_hr.loc[r, c])}m<br>({int(_piv_loc_cnt.loc[r, c])})" if pd.notna(_piv_loc_hr.loc[r, c]) else "" for c in _piv_loc_hr.columns]
+                        for r in _piv_loc_hr.index
+                    ]
+                    fig_hm_1 = go.Figure(
+                        data=go.Heatmap(
+                            z=_piv_loc_hr.values,
+                            x=_x_hrs_1,
+                            y=_piv_loc_hr.index.tolist(),
+                            text=_txt_hm1,
+                            texttemplate="%{text}",
+                            textfont=dict(size=9.5),
+                            xgap=2,
+                            ygap=2,
+                            colorscale=[[0.0, "#15803d"], [0.45, "#4ade80"], [0.5, "#facc15"], [0.75, "#fb923c"], [1.0, "#dc2626"]],
+                            zmin=20,
+                            zmax=90,
+                            colorbar=dict(title="Min."),
+                        )
+                    )
+                    fig_hm_1.update_layout(
+                        height=max(320, len(_piv_loc_hr.index) * 32 + 90),
+                        margin=dict(l=20, r=20, t=30, b=20),
+                        xaxis_title="Hora de Salida del CD",
+                        yaxis_title="",
+                    )
+                    st.plotly_chart(fig_hm_1, use_container_width=True)
+                else:
+                    st.info("No hay suficientes salidas con horario real para armar el mapa de calor.")
         else:
             st.info("No hay viajes limpios para los filtros activos.")
 
@@ -7245,13 +7308,32 @@ with tab4:
                 _dcd = _df_b3.copy()
                 _dcd["Fecha"] = _dcd["Fecha_Reparto"].dt.strftime("%d/%m/%y").fillna("")
                 _dcd["CD"] = _dcd["Operacion"].astype(int).astype(str)
+
+                dcdf0, dcdf1, dcdf2, dcdf3 = st.columns([0.85, 0.85, 0.85, 1.0])
+                with dcdf0:
+                    _dcd_f = st.selectbox("Fecha:", ["Todas"] + sorted([f for f in _dcd["Fecha"].unique() if f], key=lambda x: pd.to_datetime(x, format="%d/%m/%y", errors="coerce"), reverse=True), key="s4_dcd_f")
+                if _dcd_f != "Todas":
+                    _dcd = _dcd[_dcd["Fecha"] == _dcd_f]
+                with dcdf1:
+                    _dcd_fue = st.selectbox("Fuente:", ["Todas"] + sorted(_dcd["Fuente_CD"].dropna().astype(str).unique().tolist()), key="s4_dcd_fue")
+                if _dcd_fue != "Todas":
+                    _dcd = _dcd[_dcd["Fuente_CD"].astype(str) == _dcd_fue]
+                with dcdf2:
+                    _dcd_rng = st.selectbox("Rango:", ["Todos"] + _rl_cd, key="s4_dcd_rng")
+                if _dcd_rng != "Todos":
+                    _dcd = _dcd[_dcd["Rango_CD"] == _dcd_rng]
+                with dcdf3:
+                    _dcd_ref = st.selectbox("Contador Transp.:", ["Todos"] + sorted([str(r) for r in _dcd["Ref_Clean"].dropna().unique() if str(r) not in ("", "nan")]), key="s4_dcd_ref")
+                if _dcd_ref != "Todos":
+                    _dcd = _dcd[_dcd["Ref_Clean"].astype(str) == _dcd_ref]
+
                 _dcd["Entrada CD"] = _dcd["dt_ini_cd_Final"].dt.strftime("%H:%M").fillna("Sin dato")
                 _dcd["Salida CD"] = _dcd["dt_fin_cd_Final"].dt.strftime("%H:%M").fillna("Sin dato")
                 _dcd["Estadía (min)"] = _dcd["Estadia_CD_Final"].round(0)
                 st.dataframe(
                     _dcd.sort_values("Estadía (min)", ascending=False).head(600)[[
-                        "Fecha", "CD", "Ref_Clean", "Interno", "Tipo_Vehiculo", "Tipo_Viaje", "Entrada CD", "Salida CD", "Estadía (min)", "Rango_CD", "Fuente_CD", "SIAL_Novedad"
-                    ]].rename(columns={"Ref_Clean": "Contador Transp.", "Tipo_Vehiculo": "Camión", "Tipo_Viaje": "Viaje", "Rango_CD": "Rango", "Fuente_CD": "Fuente", "SIAL_Novedad": "Novedad SIAL"}),
+                        "Fecha", "CD", "Ref_Clean", "Interno", "Tipo_Vehiculo", "Tipo_Viaje", "Entrada CD", "Salida CD", "Estadía (min)", "Rango_CD", "Fuente_CD"
+                    ]].rename(columns={"Ref_Clean": "Contador Transp.", "Tipo_Vehiculo": "Camión", "Tipo_Viaje": "Viaje", "Rango_CD": "Rango", "Fuente_CD": "Fuente"}),
                     use_container_width=True,
                     hide_index=True,
                     column_config={
@@ -7330,21 +7412,64 @@ with tab4:
                     Kms_Viaje=("KMS_Total", "median"),
                 ) if not _df_1ra_kpi.empty else pd.DataFrame(columns=["Operacion", "Interno", "Med_1ra", "Vel_1ra", "Kms_Viaje"])
 
+                # Utilización de la unidad: km/día y horas en calle/día
+                _tr_util = _tr_kpi.copy()
+                if _pf_cd:
+                    _tr_util = _tr_util[_tr_util["Operacion"].astype(int).astype(str).isin(set(_pf_cd))]
+                if _pf_tv:
+                    _tr_util = _tr_util[_tr_util["Tipo_Viaje"].astype(str).isin(set(_pf_tv))]
+                if not _tr_util.empty:
+                    _tr_util["_hrs_calle"] = np.where(
+                        _tr_util["dt_fin_cd_Final"].notna() & _tr_util["Fin_Ult_Tienda_Trip"].notna(),
+                        ((_tr_util["Fin_Ult_Tienda_Trip"] - _tr_util["dt_fin_cd_Final"]).dt.total_seconds() / 3600.0).clip(lower=0.0, upper=18.0),
+                        np.nan,
+                    )
+                    _util_day = _tr_util.groupby(["Operacion", "Interno", "Fecha_Reparto"], as_index=False).agg(
+                        Kms_Dia=("KMS_Total", "sum"),
+                        Hrs_Calle_Dia=("_hrs_calle", "sum"),
+                    )
+                    _util_by_int = _util_day.groupby(["Operacion", "Interno"], as_index=False).agg(
+                        Med_Kms_Dia=("Kms_Dia", "median"),
+                        Med_Hrs_Calle_Dia=("Hrs_Calle_Dia", "median"),
+                    )
+                else:
+                    _util_by_int = pd.DataFrame(columns=["Operacion", "Interno", "Med_Kms_Dia", "Med_Hrs_Calle_Dia"])
+
                 df_perfil = (
                     df_cam_tda.merge(_cd_by_int, on=["Operacion", "Interno"], how="left")
                     .merge(_v1_by_int, on=["Operacion", "Interno"], how="left")
+                    .merge(_util_by_int, on=["Operacion", "Interno"], how="left")
                 )
                 df_perfil = df_perfil[df_perfil["Visitas"] >= int(_pf_min)].sort_values(["% >60m Tienda", "Visitas"], ascending=[False, False]).reset_index(drop=True)
-                for _rc in ["Med_Tda", "Med_CD", "Med_1ra", "Kms_Viaje"]:
+                for _rc in ["Med_Tda", "Med_CD", "Med_1ra", "Kms_Viaje", "Med_Kms_Dia"]:
                     df_perfil[_rc] = df_perfil[_rc].round(0)
                 df_perfil["Vel_1ra"] = df_perfil["Vel_1ra"].round(1)
+                df_perfil["Med_Hrs_Calle_Dia"] = df_perfil["Med_Hrs_Calle_Dia"].round(1)
+
+                _top_pf = df_perfil.head(15).copy()
+                if not _top_pf.empty:
+                    _top_pf["Lbl"] = "Int. " + _top_pf["Interno"].astype(str) + " (CD " + _top_pf["CD"].astype(str) + ")"
+                    fig_pf = go.Figure()
+                    fig_pf.add_trace(go.Bar(y=_top_pf["Lbl"], x=_top_pf["Est_le60"], name="≤60 min", orientation="h", marker_color="#16a34a"))
+                    fig_pf.add_trace(go.Bar(y=_top_pf["Lbl"], x=_top_pf["Est_60_90"], name="1:00–1:30", orientation="h", marker_color="#2563eb"))
+                    fig_pf.add_trace(go.Bar(y=_top_pf["Lbl"], x=_top_pf["Est_90_120"], name="1:30–2:00", orientation="h", marker_color="#f59e0b"))
+                    fig_pf.add_trace(go.Bar(y=_top_pf["Lbl"], x=_top_pf["Est_gt120"], name=">2:00", orientation="h", marker_color="#dc2626"))
+                    fig_pf.update_layout(
+                        barmode="stack",
+                        title=dict(text="Top 15 Internos con mayor % de Estadías >60 min en Tienda", y=0.96, yanchor="top"),
+                        height=max(330, len(_top_pf) * 24 + 100),
+                        margin=dict(l=15, r=15, t=78, b=20),
+                        yaxis=dict(autorange="reversed"),
+                        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0, traceorder="normal"),
+                    )
+                    st.plotly_chart(fig_pf, use_container_width=True)
 
                 st.caption(f"Mostrando **{len(df_perfil):,}** internos (ordenados por `% >60m Tienda`).")
                 st.dataframe(
                     df_perfil[[
                         "Interno", "CD", "Dominio", "Camion", "Viajes", "Visitas",
                         "Est_le60", "Est_60_90", "Est_90_120", "Est_gt120", "% >60m Tienda",
-                        "Med_CD", "Pct_CD_gt90", "Med_1ra", "Vel_1ra", "Kms_Viaje", "Med_Tda"
+                        "Med_CD", "Pct_CD_gt90", "Med_1ra", "Vel_1ra", "Kms_Viaje", "Med_Kms_Dia", "Med_Hrs_Calle_Dia", "Med_Tda"
                     ]].rename(columns={
                         "Camion": "Camión",
                         "Est_le60": "≤60 min",
@@ -7356,6 +7481,8 @@ with tab4:
                         "Med_1ra": "Med. CD→1ªT (min)",
                         "Vel_1ra": "Vel. (km/h)",
                         "Kms_Viaje": "Med. km/Viaje",
+                        "Med_Kms_Dia": "km/día",
+                        "Med_Hrs_Calle_Dia": "hs en calle/día",
                         "Med_Tda": "Med. en Tienda (min)",
                     }),
                     use_container_width=True,
@@ -7368,17 +7495,35 @@ with tab4:
                     },
                 )
 
-                # Detalle de visitas >60 min realizadas por los internos filtrados
+                # Detalle de visitas >60 min realizadas por los internos filtrados (con horarios completos y etapas)
                 st.markdown("#### 📋 Detalle de Visitas >60 min")
                 _det_gt60 = _sc[_sc["Tiempo de Estadia"] > 60].copy()
                 if not _det_gt60.empty:
                     _det_gt60["Fecha"] = _det_gt60["Fecha_Reparto"].dt.strftime("%d/%m/%y").fillna("")
                     _det_gt60["CD"] = _det_gt60["Operacion"].astype(int).astype(str)
-                    _det_gt60["Estadía (min)"] = _det_gt60["Tiempo de Estadia"].round(0)
+                    _det_gt60["Total"] = _det_gt60["Tiempo de Estadia"].round(0).map(lambda v: f"{int(v)} min" if pd.notna(v) else "Sin dato")
+                    _det_gt60["Llegada"] = _det_gt60["dt_ini_real"].dt.strftime("%H:%M").fillna("Sin dato")
+                    _det_gt60["Salida"] = _det_gt60["dt_fin_real"].dt.strftime("%H:%M").fillna("Sin dato")
+                    if "dt_apertura_puerta" in _det_gt60.columns and "dt_cierre_puerta" in _det_gt60.columns:
+                        _esp_g = (_det_gt60["dt_apertura_puerta"] - _det_gt60["dt_ini_real"]).dt.total_seconds() / 60.0
+                        _desc_g = (_det_gt60["dt_cierre_puerta"] - _det_gt60["dt_apertura_puerta"]).dt.total_seconds() / 60.0
+                        _egr_g = (_det_gt60["dt_fin_real"] - _det_gt60["dt_cierre_puerta"]).dt.total_seconds() / 60.0
+                        _ok_pg = _det_gt60["dt_apertura_puerta"].notna() & _det_gt60["dt_cierre_puerta"].notna() & (_desc_g >= 2.0) & (_esp_g >= -2.0) & (_egr_g >= -2.0)
+                        _det_gt60["Ini. Desc."] = np.where(_ok_pg, _det_gt60["dt_apertura_puerta"].dt.strftime("%H:%M"), "Sin dato")
+                        _det_gt60["Fin Desc."] = np.where(_ok_pg, _det_gt60["dt_cierre_puerta"].dt.strftime("%H:%M"), "Sin dato")
+                        _det_gt60["Espera"] = [f"{int(round(max(0.0, v)))} min" if ok else "Sin dato" for v, ok in zip(_esp_g, _ok_pg)]
+                        _det_gt60["Descarga"] = [f"{int(round(v))} min" if ok else "Sin dato" for v, ok in zip(_desc_g, _ok_pg)]
+                        _det_gt60["Post Desc."] = [f"{int(round(max(0.0, v)))} min" if ok else "Sin dato" for v, ok in zip(_egr_g, _ok_pg)]
+                    else:
+                        for _cg in ["Ini. Desc.", "Fin Desc.", "Espera", "Descarga", "Post Desc."]:
+                            _det_gt60[_cg] = "Sin dato"
+                    _det_gt60["_est_ord"] = _det_gt60["Tiempo de Estadia"].round(0)
+                    _det_gt60_v = _det_gt60.sort_values("_est_ord", ascending=False).head(600)[[
+                        "Fecha", "CD", "Interno", "Ref_Clean", "Tipo_Vehiculo", "Tipo_Viaje", "Tienda_Cod", "Localidad",
+                        "Total", "Llegada", "Ini. Desc.", "Fin Desc.", "Salida", "Espera", "Descarga", "Post Desc."
+                    ]].rename(columns={"Ref_Clean": "Contador Transp.", "Tipo_Vehiculo": "Camión", "Tipo_Viaje": "Viaje", "Tienda_Cod": "Tienda"})
                     st.dataframe(
-                        _det_gt60.sort_values("Estadía (min)", ascending=False).head(600)[[
-                            "Fecha", "CD", "Ref_Clean", "Interno", "Tipo_Vehiculo", "Tipo_Viaje", "Categoria", "Tienda_Cod", "Localidad", "Provincia", "Estadía (min)"
-                        ]].rename(columns={"Ref_Clean": "Contador Transp.", "Tipo_Vehiculo": "Camión", "Tipo_Viaje": "Viaje", "Categoria": "Categoría", "Tienda_Cod": "Tienda"}),
+                        _style_detalle_estadias(_det_gt60_v),
                         use_container_width=True,
                         hide_index=True,
                         column_config={
@@ -7389,6 +7534,33 @@ with tab4:
                     )
                 else:
                     st.info("No hay visitas >60 min para los filtros seleccionados.")
+
+                st.markdown("#### 🗺️ Localidad × Interno (Mediana de Estadía en Tienda)")
+                st.caption("Top 12 localidades y Top 15 internos con más visitas para ver si un interno es lento en general o solo en determinadas zonas.")
+                _top_l_bi = _sc["Localidad"].value_counts().head(12).index.tolist()
+                _top_i_bi = _sc["Interno"].value_counts().head(15).index.tolist()
+                _sc_hm = _sc[_sc["Localidad"].isin(_top_l_bi) & _sc["Interno"].isin(_top_i_bi)]
+                if not _sc_hm.empty:
+                    _piv_li = _sc_hm.pivot_table(index="Interno", columns="Localidad", values="Tiempo de Estadia", aggfunc="median").round(0)
+                    _txt_li = [[f"{int(v)}m" if pd.notna(v) else "" for v in row] for row in _piv_li.values]
+                    fig_li = go.Figure(
+                        data=go.Heatmap(
+                            z=_piv_li.values,
+                            x=_piv_li.columns.tolist(),
+                            y=[f"Int. {i}" for i in _piv_li.index.tolist()],
+                            text=_txt_li,
+                            texttemplate="%{text}",
+                            textfont=dict(size=9.5),
+                            xgap=2,
+                            ygap=2,
+                            colorscale=[[0.0, "#15803d"], [0.45, "#4ade80"], [0.5, "#facc15"], [0.75, "#fb923c"], [1.0, "#dc2626"]],
+                            zmin=30,
+                            zmax=120,
+                            colorbar=dict(title="Min."),
+                        )
+                    )
+                    fig_li.update_layout(height=max(320, len(_piv_li.index) * 28 + 90), margin=dict(l=20, r=20, t=30, b=20))
+                    st.plotly_chart(fig_li, use_container_width=True)
 
         st.divider()
 
@@ -7499,16 +7671,32 @@ with tab4:
         st.divider()
 
         # =====================================================================
-        # BLOQUE 6: VELOCIDAD POR TIPO DE CAMIÓN Y CD (RECUPERADO)
+        # BLOQUE 6: VELOCIDAD POR TIPO DE CAMIÓN Y CD (3 TRAMOS)
         # =====================================================================
         st.markdown("### 6. Velocidad por Tipo de Camión y CD")
-        if not _df_1ra_kpi.empty:
-            _piv_vel = (
-                _df_1ra_kpi.assign(CD_Str="CD " + _df_1ra_kpi["Operacion"].astype(int).astype(str))
-                .pivot_table(index="CD_Str", columns="Tipo_Vehiculo", values="Vel_1ra_kmh", aggfunc="median")
-                .round(1)
-            )
-            st.dataframe(_piv_vel.reset_index().rename(columns={"CD_Str": "CD"}), use_container_width=True, hide_index=True)
+        vt_1, vt_2, vt_3 = st.tabs(["🏭 Salida CD → 1ª Tienda", "🛣️ Entre Tiendas", "🔄 Retorno al CD (UNIGIS)"])
+        with vt_1:
+            if not _df_1ra_kpi.empty:
+                _piv_v1 = _df_1ra_kpi.assign(CD_Str="CD " + _df_1ra_kpi["Operacion"].astype(int).astype(str)).pivot_table(index="CD_Str", columns="Tipo_Vehiculo", values="Vel_1ra_kmh", aggfunc="median").round(1)
+                st.dataframe(_piv_v1.reset_index().rename(columns={"CD_Str": "CD"}), use_container_width=True, hide_index=True)
+        with vt_2:
+            _et_v = st_raw_s4[(st_raw_s4["Orden Visita Tienda"] > 1) & st_raw_s4["visita_efectiva"]].copy()
+            if s4_cat_top != "Todas":
+                _et_v = _et_v[_et_v["Categoria"] == s4_cat_top]
+            _et_v = _et_v[(_et_v["KMS Parada_num"].fillna(0) >= _MIN_DIST_S4) & (_et_v["Tiempo en Viaje"].fillna(0) > 0) & (_et_v["Tiempo en Viaje"].fillna(0) <= 360)].copy()
+            _et_v["_v_et"] = _et_v["KMS Parada_num"] / (_et_v["Tiempo en Viaje"] / 60.0)
+            _et_v = _et_v[(_et_v["_v_et"] >= _MIN_VEL_S4) & (_et_v["_v_et"] <= _MAX_VEL_S4)]
+            if not _et_v.empty:
+                _piv_v2 = _et_v.assign(CD_Str="CD " + _et_v["Operacion"].astype(int).astype(str)).pivot_table(index="CD_Str", columns="Tipo_Vehiculo", values="_v_et", aggfunc="median").round(1)
+                st.dataframe(_piv_v2.reset_index().rename(columns={"CD_Str": "CD"}), use_container_width=True, hide_index=True)
+        with vt_3:
+            if not _df_ret_kpi.empty:
+                _rt_v = _df_ret_kpi.copy()
+                _rt_v["_v_rt"] = _rt_v["KMS_Retorno"] / (_rt_v["Tiempo_Retorno"] / 60.0)
+                _rt_v = _rt_v[(_rt_v["_v_rt"] >= _MIN_VEL_S4) & (_rt_v["_v_rt"] <= _MAX_VEL_S4)]
+                if not _rt_v.empty:
+                    _piv_v3 = _rt_v.assign(CD_Str="CD " + _rt_v["Operacion"].astype(int).astype(str)).pivot_table(index="CD_Str", columns="Tipo_Vehiculo", values="_v_rt", aggfunc="median").round(1)
+                    st.dataframe(_piv_v3.reset_index().rename(columns={"CD_Str": "CD"}), use_container_width=True, hide_index=True)
 
         st.divider()
 
