@@ -398,7 +398,7 @@ def _build_zona_lookup(zona_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, _schema_v: int = 68):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, _schema_v: int = 69):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -2831,7 +2831,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v68")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v69")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -6543,6 +6543,50 @@ with tab3:
                 df_ex_s3["Fecha"] = df_ex_s3["Fecha_Reparto"].dt.strftime("%d/%m/%Y").fillna("")
                 df_ex_s3["CD"] = df_ex_s3["Operacion"].astype(str)
                 df_ex_s3["Estadía (min)"] = df_ex_s3["Tiempo de Estadia"].round(0)
+
+                ex_c0, ex_c1, ex_c2, ex_c3, ex_c4 = st.columns([0.9, 0.7, 0.75, 0.75, 1.0])
+                _ex_fechas = ["Todas"] + sorted(
+                    [f for f in df_ex_s3["Fecha"].unique().tolist() if f],
+                    key=lambda x: pd.to_datetime(x, format="%d/%m/%Y", errors="coerce"),
+                    reverse=True,
+                )
+                with ex_c0:
+                    ex_fecha_sel = st.selectbox("Fecha:", options=_ex_fechas, index=0, key="s3_ex_fecha_sel")
+                if ex_fecha_sel != "Todas":
+                    df_ex_s3 = df_ex_s3[df_ex_s3["Fecha"] == ex_fecha_sel]
+
+                _ex_cds = ["Todos"] + sorted([c for c in df_ex_s3["CD"].dropna().astype(str).unique().tolist() if c and c != "nan"])
+                with ex_c1:
+                    ex_cd_sel = st.selectbox("CD:", options=_ex_cds, index=0, key="s3_ex_cd_sel")
+                if ex_cd_sel != "Todos":
+                    df_ex_s3 = df_ex_s3[df_ex_s3["CD"] == ex_cd_sel]
+
+                _ex_tdas = ["Todas"] + sorted(
+                    [t for t in df_ex_s3["Tienda_Cod"].dropna().astype(str).unique().tolist() if t and t != "nan"],
+                    key=lambda x: (0, int(x)) if x.isdigit() else (1, x),
+                )
+                with ex_c2:
+                    ex_tda_sel = st.selectbox("Tienda:", options=_ex_tdas, index=0, key="s3_ex_tda_sel")
+                if ex_tda_sel != "Todas":
+                    df_ex_s3 = df_ex_s3[df_ex_s3["Tienda_Cod"].astype(str) == str(ex_tda_sel)]
+
+                _ex_ints = ["Todos"] + sorted(
+                    [i for i in df_ex_s3["Interno"].dropna().astype(str).unique().tolist() if i and i != "nan"],
+                    key=lambda x: (0, int(x)) if x.isdigit() else (1, x),
+                )
+                with ex_c3:
+                    ex_int_sel = st.selectbox("Interno:", options=_ex_ints, index=0, key="s3_ex_int_sel")
+                if ex_int_sel != "Todos":
+                    df_ex_s3 = df_ex_s3[df_ex_s3["Interno"].astype(str) == str(ex_int_sel)]
+
+                _ex_refs = ["Todos"] + sorted(
+                    [r for r in df_ex_s3["Ref_Clean"].dropna().astype(str).unique().tolist() if r and r != "nan"]
+                )
+                with ex_c4:
+                    ex_ref_sel = st.selectbox("Contador Transp.:", options=_ex_refs, index=0, key="s3_ex_ref_sel")
+                if ex_ref_sel != "Todos":
+                    df_ex_s3 = df_ex_s3[df_ex_s3["Ref_Clean"].astype(str) == str(ex_ref_sel)]
+
                 st.caption(f"Total estadías excluidas: **{len(df_ex_s3):,}**")
                 st.dataframe(
                     df_ex_s3[["Fecha", "CD", "Ref_Clean", "Tienda_Cod", "Localidad", "Interno", "Tipo_Viaje", "Categoria", "Estadía (min)", "Motivo"]].head(2000).rename(
@@ -6550,6 +6594,11 @@ with tab3:
                     ),
                     use_container_width=True,
                     hide_index=True,
+                    column_config={
+                        "Fecha": st.column_config.TextColumn("Fecha", pinned=True),
+                        "CD": st.column_config.TextColumn("CD", pinned=True, width="small"),
+                        "Tienda": st.column_config.TextColumn("Tienda", pinned=True, width="small"),
+                    },
                 )
 
     _render_tab3_fragment()
