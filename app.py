@@ -21,6 +21,77 @@ except ImportError:
     HAS_GDOWN = False
 
 # -----------------------------------------------------------------------------
+
+# -----------------------------------------------------------------------------
+# ESTILOS VISUALES PARA TABLAS (SOLAPA 3)
+# -----------------------------------------------------------------------------
+def _style_detalle_estadias(df_show: pd.DataFrame):
+    def _color_total(val):
+        try:
+            num = int(str(val).replace(" min", "").strip())
+            if num <= 60:
+                return "background-color: #dcfce7; color: #166534; font-weight: 700;"
+            elif num <= 120:
+                return "background-color: #fef9c3; color: #854d0e; font-weight: 700;"
+            else:
+                return "background-color: #fee2e2; color: #991b1b; font-weight: 700;"
+        except Exception:
+            return ""
+
+    def _color_muertos(val):
+        try:
+            num = int(str(val).replace(" min", "").strip())
+            if num > 60:
+                return "background-color: #ffedd5; color: #9a3412; font-weight: 600;"
+            return "background-color: #f8fafc;"
+        except Exception:
+            return ""
+
+    styler = df_show.style
+    if "Total" in df_show.columns:
+        styler = styler.map(_color_total, subset=["Total"])
+    etapa_cols = [c for c in ["Espera", "Post Desc."] if c in df_show.columns]
+    if etapa_cols:
+        styler = styler.map(_color_muertos, subset=etapa_cols)
+    if "Descarga" in df_show.columns:
+        styler = styler.set_properties(subset=["Descarga"], **{"background-color": "#f8fafc"})
+    return styler
+
+
+def _style_tabla_maestra(df_show: pd.DataFrame):
+    def _color_med(val):
+        try:
+            num = float(val)
+            if num <= 60:
+                return "background-color: #dcfce7; color: #166534; font-weight: 700;"
+            elif num <= 120:
+                return "background-color: #fef9c3; color: #854d0e; font-weight: 700;"
+            else:
+                return "background-color: #fee2e2; color: #991b1b; font-weight: 700;"
+        except Exception:
+            return ""
+
+    def _color_muerto(val):
+        try:
+            if pd.isna(val):
+                return ""
+            num = float(val)
+            if num > 60:
+                return "background-color: #fee2e2; color: #991b1b; font-weight: 600;"
+            elif num > 30:
+                return "background-color: #ffedd5; color: #9a3412; font-weight: 600;"
+            return "background-color: #f8fafc;"
+        except Exception:
+            return ""
+
+    styler = df_show.style
+    if "Med.(min)" in df_show.columns:
+        styler = styler.map(_color_med, subset=["Med.(min)"])
+    if "T.Muerto(min)" in df_show.columns:
+        styler = styler.map(_color_muerto, subset=["T.Muerto(min)"])
+    return styler
+
+# -----------------------------------------------------------------------------
 # CONFIGURACION DE PAGINA
 # -----------------------------------------------------------------------------
 st.set_page_config(
@@ -269,7 +340,7 @@ def _build_zona_lookup(zona_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, _schema_v: int = 66):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, _schema_v: int = 67):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -2702,7 +2773,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v66")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v67")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -5133,7 +5204,7 @@ with tab3:
             df_det_s3 = df_plot_s3.copy()
             df_det_s3["Fecha"] = df_det_s3["Fecha_Reparto"].dt.strftime("%d/%m/%y").fillna("")
 
-            det_c0, det_c1, det_c2, det_c3, det_c4, det_c5 = st.columns([0.9, 0.95, 0.78, 0.78, 0.95, 1.0])
+            det_c0, det_c1, det_c2, det_c3, det_c4, det_c5, det_c6 = st.columns([0.78, 0.85, 0.98, 0.65, 0.65, 0.82, 0.88])
             fechas_det_opts = ["Todas"] + sorted(
                 [f for f in df_det_s3["Fecha"].unique().tolist() if f],
                 key=lambda x: pd.to_datetime(x, format="%d/%m/%y", errors="coerce"),
@@ -5149,6 +5220,14 @@ with tab3:
             if rng_det_sel != "Todos":
                 df_det_s3 = df_det_s3[df_det_s3["Rango_Estadia"] == rng_det_sel].copy()
 
+            ref_det_opts = ["Todos"] + sorted(
+                [r for r in df_det_s3["Ref_Clean"].dropna().astype(str).unique().tolist() if r and r != "nan"]
+            )
+            with det_c2:
+                ref_det_sel = st.selectbox("Contador Transp.:", options=ref_det_opts, index=0, key="s3_det_ref_sel")
+            if ref_det_sel != "Todos":
+                df_det_s3 = df_det_s3[df_det_s3["Ref_Clean"].astype(str) == str(ref_det_sel)].copy()
+
             tda_det_opts = ["Todas"] + sorted(
                 [t for t in df_det_s3["Tienda_Cod"].dropna().astype(str).unique().tolist() if t and t != "nan"],
                 key=lambda x: (0, int(x)) if x.isdigit() else (1, x),
@@ -5160,11 +5239,11 @@ with tab3:
             prov_det_opts = ["Todas"] + sorted(
                 [p for p in df_det_s3["Provincia"].dropna().astype(str).unique().tolist() if p and p != "nan"]
             )
-            with det_c2:
-                tda_det_sel = st.selectbox("Tienda:", options=tda_det_opts, index=0, key="s3_det_tda_sel")
             with det_c3:
-                int_det_sel = st.selectbox("Interno:", options=int_det_opts, index=0, key="s3_det_int_sel")
+                tda_det_sel = st.selectbox("Tienda:", options=tda_det_opts, index=0, key="s3_det_tda_sel")
             with det_c4:
+                int_det_sel = st.selectbox("Interno:", options=int_det_opts, index=0, key="s3_det_int_sel")
+            with det_c5:
                 prov_det_sel = st.selectbox("Provincia:", options=prov_det_opts, index=0, key="s3_det_prov_sel")
 
             # Filtro en cascada: si se elige una Provincia (ej. CAPITAL FEDERAL), Localidad solo muestra las de esa provincia
@@ -5173,7 +5252,7 @@ with tab3:
             loc_det_opts = ["Todas"] + sorted(
                 [l for l in df_det_s3["Localidad"].dropna().astype(str).unique().tolist() if l and l != "nan"]
             )
-            with det_c5:
+            with det_c6:
                 loc_det_sel = st.selectbox("Localidad:", options=loc_det_opts, index=0, key="s3_det_loc_sel")
 
             if tda_det_sel != "Todas":
@@ -5223,16 +5302,22 @@ with tab3:
                 f"Mostrando **{len(df_det_s3):,}** estadías (ordenadas de mayor a menor duración). "
                 "Primero se muestran los **horarios reales** (Llegada → Ini. Desc. → Fin Desc. → Salida) y luego la **duración de cada etapa** (Espera + Descarga + Post Desc. = Total)."
             )
+            _df_det_view = df_det_s3.sort_values("_est_num", ascending=False).head(600)[cols_det_show_s3].rename(columns={
+                "Ref_Clean": "Contador Transp.",
+                "Tienda_Cod": "Tienda",
+                "Tipo_Vehiculo": "Camión",
+                "Tipo_Viaje": "Viaje",
+                "Rango_Estadia": "Rango",
+            })
             st.dataframe(
-                df_det_s3.sort_values("_est_num", ascending=False).head(3000)[cols_det_show_s3].rename(columns={
-                    "Ref_Clean": "Contador Transp.",
-                    "Tienda_Cod": "Tienda",
-                    "Tipo_Vehiculo": "Camión",
-                    "Tipo_Viaje": "Viaje",
-                    "Rango_Estadia": "Rango",
-                }),
+                _style_detalle_estadias(_df_det_view),
                 use_container_width=True,
                 hide_index=True,
+                column_config={
+                    "Fecha": st.column_config.TextColumn("Fecha", pinned=True),
+                    "CD": st.column_config.TextColumn("CD", pinned=True, width="small"),
+                    "Tienda": st.column_config.TextColumn("Tienda", pinned=True, width="small"),
+                },
             )
 
             with st.expander("📦 Ver Diagrama de Cajas", expanded=False):
@@ -5772,9 +5857,9 @@ with tab3:
                     frj_tbl_acc = pd.DataFrame(rows_frj_acc).sort_values("Mediana (min)", ascending=False)
                     st.dataframe(frj_tbl_acc, use_container_width=True, hide_index=True)
 
-                    # Drill-down operativo: elegir exactamente el cuadrante (Grupo + Hora + Provincia + Localidad + Tienda + Interno)
+                    # Drill-down operativo: elegir exactamente el cuadrante (Grupo + Hora + Provincia + Localidad + Tienda + Interno + Contador Transp.)
                     st.markdown("##### 🔍 Detalle de mapa de calor")
-                    dd_c1, dd_c2, dd_c3, dd_c4, dd_c5, dd_c6 = st.columns([0.95, 0.58, 0.8, 0.85, 0.62, 0.62])
+                    dd_c1, dd_c2, dd_c3, dd_c4, dd_c5, dd_c6, dd_c7 = st.columns([0.88, 0.52, 0.72, 0.76, 0.55, 0.55, 0.9])
                     grp_opts_dd = ["Todos"] + frj_tbl_acc["Grupo"].tolist()
                     hr_opts_dd = ["Todas"] + [f"{int(h):02d}h" for h in sorted(df_frj["Hora_Entrada"].dropna().unique().tolist())]
                     with dd_c1:
@@ -5818,6 +5903,14 @@ with tab3:
                     if dd_int_sel != "Todos":
                         df_dd = df_dd[df_dd["Interno"].astype(str) == str(dd_int_sel)]
 
+                    ref_opts_dd = ["Todos"] + sorted(
+                        [r for r in df_dd["Ref_Clean"].dropna().astype(str).unique().tolist() if r and r != "nan"]
+                    )
+                    with dd_c7:
+                        dd_ref_sel = st.selectbox("Contador Transp.:", options=ref_opts_dd, index=0, key="s3_frj_dd_ref")
+                    if dd_ref_sel != "Todos":
+                        df_dd = df_dd[df_dd["Ref_Clean"].astype(str) == str(dd_ref_sel)]
+
                     df_dd = df_dd.copy()
                     # Detalle visita por visita directo (sin tabla intermedia confusa)
                     if not df_dd.empty:
@@ -5841,13 +5934,19 @@ with tab3:
                             for _c_dd in ["Ini. Desc.", "Fin Desc.", "Espera", "Descarga", "Post Desc."]:
                                 df_dd[_c_dd] = "Sin dato"
                         st.caption(f"Mostrando **{len(df_dd):,}** visitas para el filtro seleccionado (ordenadas de mayor a menor estadía).")
+                        _df_dd_view = df_dd.sort_values("_est_dd", ascending=False).head(600)[[
+                            "Fecha", "CD", "Ref_Clean", "Tienda_Cod", "Localidad", "Interno", "Tipo_Vehiculo", "Total",
+                            "Llegada", "Ini. Desc.", "Fin Desc.", "Salida", "Espera", "Descarga", "Post Desc.",
+                        ]].rename(columns={"Ref_Clean": "Contador Transp.", "Tienda_Cod": "Tienda", "Tipo_Vehiculo": "Camión"})
                         st.dataframe(
-                            df_dd.sort_values("_est_dd", ascending=False).head(1500)[[
-                                "Fecha", "CD", "Ref_Clean", "Tienda_Cod", "Localidad", "Interno", "Tipo_Vehiculo", "Total",
-                                "Llegada", "Ini. Desc.", "Fin Desc.", "Salida", "Espera", "Descarga", "Post Desc.",
-                            ]].rename(columns={"Ref_Clean": "Contador Transp.", "Tienda_Cod": "Tienda", "Tipo_Vehiculo": "Camión"}),
+                            _style_detalle_estadias(_df_dd_view),
                             use_container_width=True,
                             hide_index=True,
+                            column_config={
+                                "Fecha": st.column_config.TextColumn("Fecha", pinned=True),
+                                "CD": st.column_config.TextColumn("CD", pinned=True, width="small"),
+                                "Tienda": st.column_config.TextColumn("Tienda", pinned=True, width="small"),
+                            },
                         )
                     else:
                         st.info("No hay datos para el cuadrante seleccionado.")
@@ -6046,14 +6145,22 @@ with tab3:
                 df_tm_out = df_tm_out[_ord_cols].sort_values(["Visitas", "% Est. >60 min"], ascending=[False, False]).reset_index(drop=True)
 
             st.caption(f"Mostrando **{len(df_tm_out):,}** registros en la Tabla Maestra ({tm_nivel}). *`Mejor` y `Peor Franja` muestran solo los 2 extremos (las visitas restantes corresponden a las horas intermedias).*")
+            _pin_col_tm = "Localidad" if tm_nivel == "Por Localidad" else "Tienda"
             st.dataframe(
-                df_tm_out,
+                _style_tabla_maestra(df_tm_out),
                 use_container_width=True,
                 hide_index=True,
                 column_config={
-                    "% Est. >60 min": st.column_config.NumberColumn("% Est. >60 min", format="%.1f%%", width=92),
-                    "Mejor Franja": st.column_config.TextColumn("Mejor Franja", help="Hora con menor mediana (prioriza horas con ≥3 visitas)"),
-                    "Peor Franja": st.column_config.TextColumn("Peor Franja", help="Hora con mayor mediana (si solo hay 1 hora con ≥3 visitas, muestra 'Única franja')"),
+                    _pin_col_tm: st.column_config.TextColumn(_pin_col_tm, pinned=True),
+                    "% Est. >60 min": st.column_config.ProgressColumn(
+                        "% Est. >60 min",
+                        format="%.1f%%",
+                        min_value=0,
+                        max_value=100,
+                        width="small",
+                    ),
+                    "Mejor Franja": st.column_config.TextColumn("Mejor Franja", help="Hora con menor mediana"),
+                    "Peor Franja": st.column_config.TextColumn("Peor Franja", help="Hora con mayor mediana"),
                     "Espera(min)": st.column_config.NumberColumn("Espera(min)", format="%d", width=80),
                     "Desc.(min)": st.column_config.NumberColumn("Desc.(min)", format="%d", width=78),
                     "Post(min)": st.column_config.NumberColumn("Post(min)", format="%d", width=74),
