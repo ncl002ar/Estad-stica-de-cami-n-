@@ -486,7 +486,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 70):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 71):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -2928,7 +2928,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v70")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v71")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -6705,25 +6705,24 @@ with tab3:
     _render_tab3_fragment()
 
 # =============================================================================
-# SOLAPA 4: CAMIONES (MACRO A MICRO + SIAL + DISTANCIAS CD→TIENDA + PERFIL)
+# SOLAPA 4: CAMIONES (MACRO A MICRO + SIAL + DISTANCIAS + PERFIL + SENSORES)
 # =============================================================================
 with tab4:
     @_ui_fragment
     def _render_tab4_fragment():
-        st.subheader("Camiones: Llegada a 1ª Tienda, Distancias CD → Tienda, Estadías y Perfil Operativo")
+        st.subheader("Camiones: Llegada a 1ª Tienda, Distancias CD → Tienda, Estadías y Sensores")
         st.caption(
             "Limpieza estadística automática sin parámetros manuales (velocidad **5–110 km/h**, distancia **≥ 0,5 km**, "
             "estadía CD **15–240 min**, sin solapamientos horarios). Prioriza **`Ingreso y salida por SIAL.xlsx`** para CD cuando está disponible y es congruente."
         )
 
-        # Constantes estadísticas fijas (sin panel de parámetros)
+        # Constantes estadísticas fijas
         _MIN_VEL_S4, _MAX_VEL_S4 = 5.0, 110.0
         _MIN_DIST_S4 = 0.5
         _MIN_CD_S4, _MAX_CD_S4 = 15.0, 240.0
 
         sial_lut_df = data.get("sial_lut", pd.DataFrame(columns=["Ref_Clean", "SIAL_dt_ini", "SIAL_dt_fin", "SIAL_Estadia_min", "SIAL_Novedad"]))
 
-        # Bases de trabajo filtradas por el sidebar global
         st_raw_s4 = dq_stores_filt.copy()
         tr_raw_s4 = dq_trips_filt.copy()
 
@@ -6736,7 +6735,7 @@ with tab4:
             tr_raw_s4["SIAL_Estadia_min"] = np.nan
             tr_raw_s4["SIAL_Novedad"] = "-"
 
-        # Obtener entrada real de la 1ª tienda para detectar solapamiento SIAL vs 1ª tienda y recalcular tiempo CD→1ªT
+        # Obtener entrada real de la 1ª tienda
         st_1ra_s4 = (
             st_raw_s4[(st_raw_s4["Orden Visita Tienda"] == 1) & st_raw_s4["visita_efectiva"]]
             .sort_values(["Id Viaje", "dt_ini_real"])
@@ -6763,7 +6762,7 @@ with tab4:
         tr_raw_s4["_u_dt_fin_cd"] = pd.to_datetime(tr_raw_s4["Fin_CD_Origen"], format="%d/%m/%Y %H:%M:%S", errors="coerce")
         tr_raw_s4["_u_est_cd"] = pd.to_numeric(tr_raw_s4["Estadia_CD_Origen"], errors="coerce")
 
-        # Validar SIAL: estadía en rango y sin solapamiento (salida SIAL <= entrada 1ª tienda + 1 min)
+        # Validar SIAL: estadía en rango y sin solapamiento
         _sial_ok_est = tr_raw_s4["SIAL_Estadia_min"].notna() & (tr_raw_s4["SIAL_Estadia_min"] >= _MIN_CD_S4) & (tr_raw_s4["SIAL_Estadia_min"] <= _MAX_CD_S4)
         _sial_solape = (
             tr_raw_s4["SIAL_dt_fin"].notna()
@@ -6771,7 +6770,6 @@ with tab4:
             & (tr_raw_s4["SIAL_dt_fin"] > tr_raw_s4["_dt_ini_1ra"] + pd.Timedelta(minutes=1))
         )
         _sial_valido = _sial_ok_est & (~_sial_solape)
-
         _u_ok_est = tr_raw_s4["_u_est_cd"].notna() & (tr_raw_s4["_u_est_cd"] >= _MIN_CD_S4) & (tr_raw_s4["_u_est_cd"] <= _MAX_CD_S4)
 
         tr_raw_s4["Fuente_CD"] = np.select(
@@ -6793,7 +6791,7 @@ with tab4:
             errors="coerce",
         )
 
-        # Tiempo CD → 1ª Tienda (usa salida SIAL si es válida, si no Tiempo en Viaje de UNIGIS)
+        # Tiempo CD → 1ª Tienda
         _t_sial_1ra = (tr_raw_s4["_dt_ini_1ra"] - tr_raw_s4["SIAL_dt_fin"]).dt.total_seconds() / 60.0
         tr_raw_s4["Tiempo_CD_1ra_min"] = np.where(
             _sial_valido & tr_raw_s4["_dt_ini_1ra"].notna() & (_t_sial_1ra > 0) & (_t_sial_1ra <= 360),
@@ -6818,7 +6816,7 @@ with tab4:
         _ok_1ra = (~_r1_dist) & (~_r1_time) & (~_r1_vel) & (~_sial_solape)
         df_1ra_clean = tr_raw_s4[_ok_1ra].copy()
 
-        # KPIs Macro de arriba
+        # KPIs Macro
         _n_sial_resc = int((tr_raw_s4["Fuente_CD"] == "SIAL").sum())
         _n_cd_valid = int(tr_raw_s4["Estadia_CD_Final"].notna().sum())
         _med_cd_s4 = float(tr_raw_s4["Estadia_CD_Final"].median()) if _n_cd_valid > 0 else 0.0
@@ -6926,48 +6924,91 @@ with tab4:
                     yv = df_1p_res[f"% {r_name}"] if use_p1 else df_1p_res[f"Cant. {r_name}"]
                     tx = [f"{v:.0f}%" if (use_p1 and v >= 7) else (f"{int(v):,}" if (not use_p1 and v > 0) else "") for v in yv]
                     fig_1p.add_trace(go.Bar(x=df_1p_res["CD"], y=yv, name=r_name, marker_color=_rc[r_name], text=tx, textposition="inside"))
-                fig_1p.update_layout(barmode="stack", title=f"Rangos de llegada CD → 1ª Tienda ({s4_modo_pct})", height=360, margin=dict(l=15, r=15, t=60, b=20), yaxis=dict(range=[0, 102]) if use_p1 else None, legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0))
+                fig_1p.update_layout(
+                    barmode="stack",
+                    title=dict(text=f"Rangos de llegada CD → 1ª Tienda ({s4_modo_pct})", y=0.96, yanchor="top"),
+                    height=390,
+                    margin=dict(l=15, r=15, t=78, b=20),
+                    yaxis=dict(range=[0, 102]) if use_p1 else None,
+                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0, traceorder="normal"),
+                )
                 st.plotly_chart(fig_1p, use_container_width=True)
             with ch1_r:
                 fig_1m = go.Figure()
                 fig_1m.add_trace(go.Bar(x=df_1p_res["CD"], y=df_1p_res["Mediana (min)"], name="Mediana (min)", marker_color="#1d4ed8", text=[f"{v:.0f}m" for v in df_1p_res["Mediana (min)"]], textposition="outside"))
                 fig_1m.add_trace(go.Scatter(x=df_1p_res["CD"], y=df_1p_res["P90 (min)"], name="P90 (min)", mode="markers", marker=dict(symbol="diamond", size=9, color="#dc2626")))
-                fig_1m.update_layout(title="Mediana y P90 de llegada (min)", height=360, margin=dict(l=15, r=15, t=60, b=20), yaxis=dict(range=[0, float(df_1p_res["P90 (min)"].max()) * 1.2]), legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0))
+                fig_1m.update_layout(
+                    title=dict(text="Mediana y P90 de llegada (min)", y=0.96, yanchor="top"),
+                    height=390,
+                    margin=dict(l=15, r=15, t=78, b=20),
+                    yaxis=dict(range=[0, float(df_1p_res["P90 (min)"].max()) * 1.22]),
+                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0, traceorder="normal"),
+                )
                 st.plotly_chart(fig_1m, use_container_width=True)
 
-            # Matriz Rango km × Rango tiempo (desplegable)
-            with st.expander("📐 Ver Matriz `Rango de km × Rango de tiempo` (¿tardan >1h por distancia o por tráfico?)", expanded=False):
-                df_1p["Rango_km"] = np.select(
-                    [df_1p["_kms_1ra"] < 10, df_1p["_kms_1ra"] < 25, df_1p["_kms_1ra"] < 50],
-                    ["0–10 km", "10–25 km", "25–50 km"],
-                    default="> 50 km",
-                )
-                piv_kt = pd.crosstab(df_1p["Rango_km"], df_1p["Rango_1ra"]).reindex(index=["0–10 km", "10–25 km", "25–50 km", "> 50 km"], columns=_rl, fill_value=0)
-                st.dataframe(piv_kt.reset_index().rename(columns={"Rango_km": "Rango km"}), use_container_width=True, hide_index=True)
+            # Matriz Rango km × Rango tiempo (visible directamente, sin desplegable)
+            st.markdown("#### 📐 Matriz `Rango de km × Rango de tiempo`")
+            st.caption("Permite distinguir si un viaje tardó `> 60 min` por **distancia** o por **tráfico/demora**.")
+            df_1p["Rango_km"] = np.select(
+                [df_1p["_kms_1ra"] < 10, df_1p["_kms_1ra"] < 25, df_1p["_kms_1ra"] < 50],
+                ["0–10 km", "10–25 km", "25–50 km"],
+                default="> 50 km",
+            )
+            piv_kt = pd.crosstab(df_1p["Rango_km"], df_1p["Rango_1ra"]).reindex(index=["0–10 km", "10–25 km", "25–50 km", "> 50 km"], columns=_rl, fill_value=0)
+            st.dataframe(piv_kt.reset_index().rename(columns={"Rango_km": "Rango km"}), use_container_width=True, hide_index=True)
 
-            # Tabla Detalle llegada a 1ª Tienda
-            with st.expander("📋 Ver Tabla Detalle `CD → 1ª Tienda`", expanded=True):
-                _d1_show = df_1p.copy()
-                _d1_show["Fecha"] = _d1_show["Fecha_Reparto"].dt.strftime("%d/%m/%y").fillna("")
-                _d1_show["CD"] = _d1_show["Operacion"].astype(int).astype(str)
-                _d1_show["Salida CD"] = _d1_show["dt_fin_cd_Final"].dt.strftime("%H:%M").fillna("Sin dato")
-                _d1_show["Llegada 1ªT"] = _d1_show["_dt_ini_1ra"].dt.strftime("%H:%M").fillna("Sin dato")
-                _d1_show["Tiempo (min)"] = _d1_show["Tiempo_CD_1ra_min"].round(0)
-                _d1_show["Kms"] = _d1_show["_kms_1ra"].round(1)
-                _d1_show["Vel. (km/h)"] = _d1_show["Vel_1ra_kmh"].round(1)
-                st.dataframe(
-                    _d1_show.sort_values("Tiempo (min)", ascending=False).head(600)[[
-                        "Fecha", "CD", "Ref_Clean", "Interno", "Tipo_Vehiculo", "_tda_1ra", "_loc_1ra",
-                        "Salida CD", "Llegada 1ªT", "Tiempo (min)", "Kms", "Vel. (km/h)", "Fuente_1ra_Tda"
-                    ]].rename(columns={"Ref_Clean": "Contador Transp.", "Tipo_Vehiculo": "Camión", "_tda_1ra": "1ª Tienda", "_loc_1ra": "Localidad", "Fuente_1ra_Tda": "Fuente"}),
-                    use_container_width=True,
-                    hide_index=True,
-                    column_config={
-                        "Fecha": st.column_config.TextColumn("Fecha", pinned=True),
-                        "CD": st.column_config.TextColumn("CD", pinned=True, width="small"),
-                        "Interno": st.column_config.TextColumn("Interno", pinned=True, width="small"),
-                    },
-                )
+            # Tabla Detalle llegada a 1ª Tienda (visible directamente, con filtros en cascada y contexto de viaje)
+            st.markdown("#### 📋 Tabla Detalle `CD → 1ª Tienda`")
+            _d1_show = df_1p.copy()
+            _d1_show["Fecha"] = _d1_show["Fecha_Reparto"].dt.strftime("%d/%m/%y").fillna("")
+            _d1_show["CD"] = _d1_show["Operacion"].astype(int).astype(str)
+
+            d1f0, d1f1, d1f2, d1f3, d1f4, d1f5 = st.columns([0.78, 0.78, 0.85, 0.65, 0.65, 0.95])
+            with d1f0:
+                _d1_prov = st.selectbox("Provincia:", ["Todas"] + sorted([str(p) for p in _d1_show["_prov_1ra"].dropna().unique() if str(p) not in ("", "nan")]), key="s4_d1_prov")
+            if _d1_prov != "Todas":
+                _d1_show = _d1_show[_d1_show["_prov_1ra"].astype(str) == _d1_prov]
+            with d1f1:
+                _d1_loc = st.selectbox("Localidad:", ["Todas"] + sorted([str(l) for l in _d1_show["_loc_1ra"].dropna().unique() if str(l) not in ("", "nan")]), key="s4_d1_loc")
+            if _d1_loc != "Todas":
+                _d1_show = _d1_show[_d1_show["_loc_1ra"].astype(str) == _d1_loc]
+            with d1f2:
+                _d1_rng = st.selectbox("Rango tiempo:", ["Todos"] + _rl, key="s4_d1_rng")
+            if _d1_rng != "Todos":
+                _d1_show = _d1_show[_d1_show["Rango_1ra"] == _d1_rng]
+            with d1f3:
+                _d1_tda = st.selectbox("Tienda:", ["Todas"] + sorted([str(t) for t in _d1_show["_tda_1ra"].dropna().unique() if str(t) not in ("", "nan")]), key="s4_d1_tda")
+            if _d1_tda != "Todas":
+                _d1_show = _d1_show[_d1_show["_tda_1ra"].astype(str) == _d1_tda]
+            with d1f4:
+                _d1_int = st.selectbox("Interno:", ["Todos"] + sorted([str(i) for i in _d1_show["Interno"].dropna().unique() if str(i) not in ("", "nan")]), key="s4_d1_int")
+            if _d1_int != "Todos":
+                _d1_show = _d1_show[_d1_show["Interno"].astype(str) == _d1_int]
+            with d1f5:
+                _d1_ref = st.selectbox("Contador Transp.:", ["Todos"] + sorted([str(r) for r in _d1_show["Ref_Clean"].dropna().unique() if str(r) not in ("", "nan")]), key="s4_d1_ref")
+            if _d1_ref != "Todos":
+                _d1_show = _d1_show[_d1_show["Ref_Clean"].astype(str) == _d1_ref]
+
+            _d1_show["Salida CD"] = _d1_show["dt_fin_cd_Final"].dt.strftime("%H:%M").fillna("Sin dato")
+            _d1_show["Llegada 1ªT"] = _d1_show["_dt_ini_1ra"].dt.strftime("%H:%M").fillna("Sin dato")
+            _d1_show["Tiempo (min)"] = _d1_show["Tiempo_CD_1ra_min"].round(0)
+            _d1_show["Kms"] = _d1_show["_kms_1ra"].round(1)
+            _d1_show["Kms Tot."] = _d1_show["KMS_Total"].round(0)
+            _d1_show["Vel. (km/h)"] = _d1_show["Vel_1ra_kmh"].round(1)
+            st.caption(f"Mostrando **{len(_d1_show):,}** viajes (ordenados de mayor a menor tiempo de llegada).")
+            st.dataframe(
+                _d1_show.sort_values("Tiempo (min)", ascending=False).head(600)[[
+                    "Fecha", "CD", "Ref_Clean", "Interno", "Tipo_Vehiculo", "Tiendas_Plan_Viaje", "_tda_1ra", "_loc_1ra",
+                    "Salida CD", "Llegada 1ªT", "Tiempo (min)", "Kms", "Kms Tot.", "Vel. (km/h)", "Fuente_1ra_Tda"
+                ]].rename(columns={"Ref_Clean": "Contador Transp.", "Tipo_Vehiculo": "Camión", "Tiendas_Plan_Viaje": "Tdas.", "_tda_1ra": "1ª Tienda", "_loc_1ra": "Localidad", "Fuente_1ra_Tda": "Fuente"}),
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "Fecha": st.column_config.TextColumn("Fecha", pinned=True),
+                    "CD": st.column_config.TextColumn("CD", pinned=True, width="small"),
+                    "Interno": st.column_config.TextColumn("Interno", pinned=True, width="small"),
+                },
+            )
         else:
             st.info("No hay viajes limpios `CD → 1ª Tienda` para los filtros activos.")
 
@@ -7019,6 +7060,24 @@ with tab4:
         df_dist_maestra = pd.concat([_dist_1ra, _dist_ret_only], ignore_index=True)
         if not df_dist_maestra.empty:
             df_dist_maestra["CD"] = df_dist_maestra["Operacion"].astype(int).astype(str)
+            d2f0, d2f1, d2f2, d2f3 = st.columns([0.75, 0.85, 0.9, 0.75])
+            with d2f0:
+                _dm_cd = st.multiselect("CD(s):", options=sorted(df_dist_maestra["CD"].unique().tolist()), default=[], placeholder="Todos", key="s4_dm_cd")
+            if _dm_cd:
+                df_dist_maestra = df_dist_maestra[df_dist_maestra["CD"].isin(set(_dm_cd))]
+            with d2f1:
+                _dm_prov = st.selectbox("Provincia:", ["Todas"] + sorted([str(p) for p in df_dist_maestra["Provincia"].dropna().unique() if str(p) not in ("", "nan", "—")]), key="s4_dm_prov")
+            if _dm_prov != "Todas":
+                df_dist_maestra = df_dist_maestra[df_dist_maestra["Provincia"].astype(str) == _dm_prov]
+            with d2f2:
+                _dm_loc = st.selectbox("Localidad:", ["Todas"] + sorted([str(l) for l in df_dist_maestra["Localidad"].dropna().unique() if str(l) not in ("", "nan", "—")]), key="s4_dm_loc")
+            if _dm_loc != "Todas":
+                df_dist_maestra = df_dist_maestra[df_dist_maestra["Localidad"].astype(str) == _dm_loc]
+            with d2f3:
+                _dm_tda = st.selectbox("Tienda:", ["Todas"] + sorted([str(t) for t in df_dist_maestra["Tienda"].dropna().unique() if str(t) not in ("", "nan")]), key="s4_dm_tda")
+            if _dm_tda != "Todas":
+                df_dist_maestra = df_dist_maestra[df_dist_maestra["Tienda"].astype(str) == _dm_tda]
+
             for _c in ["Med_km", "P90_km", "Vel_kmh"]:
                 df_dist_maestra[_c] = df_dist_maestra[_c].round(1)
             df_dist_maestra["Med_min"] = df_dist_maestra["Med_min"].round(0)
@@ -7038,42 +7097,74 @@ with tab4:
         st.divider()
 
         # =====================================================================
-        # BLOQUE 3: ESTADÍAS EN EL CD (POR RANGOS + TRAZABILIDAD SIAL/UNIGIS)
+        # BLOQUE 3: ESTADÍAS EN EL CD (TÍTULO LIMPIO + FILTROS)
         # =====================================================================
-        st.markdown("### 3. Estadías en el CD (Prioridad SIAL → Respaldo UNIGIS)")
+        st.markdown("### 3. Estadías en el CD")
+        st.caption("Prioriza el dato de **`Ingreso y salida por SIAL.xlsx`** cuando está disponible y sin solapamiento; si no, usa **UNIGIS**.")
         df_cd_ok = tr_raw_s4[tr_raw_s4["Estadia_CD_Final"].notna()].copy()
         if not df_cd_ok.empty:
-            _rl_cd = ["< 60 min", "1:00–1:30 h", "1:30–2:00 h", "> 2:00 h"]
-            _rc_cd = {"< 60 min": "#16a34a", "1:00–1:30 h": "#2563eb", "1:30–2:00 h": "#f59e0b", "> 2:00 h": "#dc2626"}
-            df_cd_ok["Rango_CD"] = np.select(
-                [df_cd_ok["Estadia_CD_Final"] < 60, df_cd_ok["Estadia_CD_Final"] < 90, df_cd_ok["Estadia_CD_Final"] < 120],
-                _rl_cd[:3],
-                default=_rl_cd[3],
-            )
-            df_cd_ok["CD_Str"] = "CD " + df_cd_ok["Operacion"].astype(int).astype(str)
-            rows_cd_g = []
-            for cd_k, g in df_cd_ok.groupby("CD_Str"):
-                ng = len(g)
-                rd = {"CD": cd_k, "Viajes": ng, "Mediana (min)": round(float(g["Estadia_CD_Final"].median()), 0), "SIAL": int((g["Fuente_CD"] == "SIAL").sum())}
-                for r_name in _rl_cd:
-                    cnt_r = int((g["Rango_CD"] == r_name).sum())
-                    rd[f"% {r_name}"] = round(cnt_r / ng * 100, 1) if ng else 0.0
-                rows_cd_g.append(rd)
-            df_cd_res = pd.DataFrame(rows_cd_g).sort_values("CD")
+            _cds_b3 = sorted(df_cd_ok["Operacion"].dropna().astype(int).astype(str).unique().tolist())
+            b3f0, b3f1, b3f2, b3f3 = st.columns([0.9, 0.9, 1.0, 0.8])
+            with b3f0:
+                _b3_cd = st.multiselect("CD(s):", options=_cds_b3, default=[], placeholder="Todos", key="s4_b3_cd")
+            with b3f1:
+                _b3_cat = st.radio("Categoría:", options=["Todas", "Cercana", "Lejana"], index=0, horizontal=True, key="s4_b3_cat")
+            with b3f2:
+                _b3_tv = st.multiselect("Tipo de Viaje:", options=["1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas"], default=[], placeholder="Todos", key="s4_b3_tv")
+            with b3f3:
+                _b3_modo = st.radio("Barras en:", options=["% del total", "Cantidad"], index=0, horizontal=True, key="s4_b3_modo")
 
-            fig_cd = go.Figure()
-            for r_name in _rl_cd:
-                fig_cd.add_trace(go.Bar(x=df_cd_res["CD"], y=df_cd_res[f"% {r_name}"], name=r_name, marker_color=_rc_cd[r_name], text=[f"{v:.0f}%" if v >= 7 else "" for v in df_cd_res[f"% {r_name}"]], textposition="inside"))
-            fig_cd.update_layout(barmode="stack", title="Distribución de Estadías en CD (% del total)", height=330, margin=dict(l=15, r=15, t=55, b=20), yaxis=dict(range=[0, 102]), legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0))
-            st.plotly_chart(fig_cd, use_container_width=True)
-            st.dataframe(df_cd_res, use_container_width=True, hide_index=True)
+            _df_b3 = df_cd_ok.copy()
+            if _b3_cd:
+                _df_b3 = _df_b3[_df_b3["Operacion"].astype(int).astype(str).isin(set(_b3_cd))]
+            if _b3_cat != "Todas":
+                _df_b3 = _df_b3[_df_b3["Categoria"] == _b3_cat]
+            if _b3_tv:
+                _df_b3 = _df_b3[_df_b3["Tipo_Viaje"].astype(str).isin(set(_b3_tv))]
+
+            if not _df_b3.empty:
+                _rl_cd = ["< 60 min", "1:00–1:30 h", "1:30–2:00 h", "> 2:00 h"]
+                _rc_cd = {"< 60 min": "#16a34a", "1:00–1:30 h": "#2563eb", "1:30–2:00 h": "#f59e0b", "> 2:00 h": "#dc2626"}
+                _df_b3["Rango_CD"] = np.select(
+                    [_df_b3["Estadia_CD_Final"] < 60, _df_b3["Estadia_CD_Final"] < 90, _df_b3["Estadia_CD_Final"] < 120],
+                    _rl_cd[:3],
+                    default=_rl_cd[3],
+                )
+                _df_b3["CD_Str"] = "CD " + _df_b3["Operacion"].astype(int).astype(str)
+                rows_cd_g = []
+                for cd_k, g in _df_b3.groupby("CD_Str"):
+                    ng = len(g)
+                    rd = {"CD": cd_k, "Viajes": ng, "Mediana (min)": round(float(g["Estadia_CD_Final"].median()), 0), "SIAL": int((g["Fuente_CD"] == "SIAL").sum())}
+                    for r_name in _rl_cd:
+                        cnt_r = int((g["Rango_CD"] == r_name).sum())
+                        rd[f"Cant. {r_name}"] = cnt_r
+                        rd[f"% {r_name}"] = round(cnt_r / ng * 100, 1) if ng else 0.0
+                    rows_cd_g.append(rd)
+                df_cd_res = pd.DataFrame(rows_cd_g).sort_values("CD")
+
+                fig_cd = go.Figure()
+                use_p3 = (_b3_modo == "% del total")
+                for r_name in _rl_cd:
+                    yv = df_cd_res[f"% {r_name}"] if use_p3 else df_cd_res[f"Cant. {r_name}"]
+                    tx = [f"{v:.0f}%" if (use_p3 and v >= 7) else (f"{int(v):,}" if (not use_p3 and v > 0) else "") for v in yv]
+                    fig_cd.add_trace(go.Bar(x=df_cd_res["CD"], y=yv, name=r_name, marker_color=_rc_cd[r_name], text=tx, textposition="inside"))
+                fig_cd.update_layout(
+                    barmode="stack",
+                    title=dict(text=f"Distribución de Estadías en CD ({_b3_modo})", y=0.96, yanchor="top"),
+                    height=370,
+                    margin=dict(l=15, r=15, t=78, b=20),
+                    yaxis=dict(range=[0, 102]) if use_p3 else None,
+                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0, traceorder="normal"),
+                )
+                st.plotly_chart(fig_cd, use_container_width=True)
+                st.dataframe(df_cd_res, use_container_width=True, hide_index=True)
 
         st.divider()
 
         # =====================================================================
-        # BLOQUE 4 & 5: ESTADÍAS EN TIENDA POR CAMIÓN + PERFIL OPERATIVO
+        # BLOQUE 4: ESTADÍAS EN TIENDA POR CAMIÓN / INTERNO + PERFIL OPERATIVO
         # =====================================================================
-        st.markdown("### 4. Estadías en Tienda por Camión / Interno y Recurrencia")
+        st.markdown("### 4. Estadías en Tienda por Camión / Interno y Perfil Operativo")
         _p_s3 = st.session_state.get("_s3_clean_params", (15, 10, 5, 3.0, 240, 360, True))
         st_clean_s4, _ = _clean_estadias_cached(dq_stores_filt, *_p_s3)
 
@@ -7101,7 +7192,6 @@ with tab4:
             df_cam_tda["Recurrencia"] = np.where((df_cam_tda["Visitas"] >= 5) & (df_cam_tda["% >60 min"] >= 50), "🔴 Crónico", np.where(df_cam_tda["% >60 min"] >= 30, "🟡 Moderado", "🟢 Puntual"))
             df_cam_tda["CD"] = df_cam_tda["Operacion"].astype(int).astype(str)
 
-            # Cruzar con CD y velocidad CD→1ªT para armar el Perfil Operativo unificado
             _cd_by_int = df_cd_ok.groupby(["Operacion", "Interno"], as_index=False).agg(
                 Viajes=("Id Viaje", "nunique"),
                 Med_CD=("Estadia_CD_Final", "median"),
@@ -7124,9 +7214,50 @@ with tab4:
                 df_perfil[_rc] = df_perfil[_rc].round(0)
             df_perfil["Vel_1ra"] = df_perfil["Vel_1ra"].round(1)
 
-            st.caption(f"Mostrando **{len(df_perfil):,}** camiones/internos (ordenados por `% >60 min` en tienda).")
+            # Filtros del perfil operativo
+            pf0, pf1, pf2, pf3, pf4 = st.columns([0.8, 0.9, 0.85, 0.8, 0.7])
+            with pf0:
+                _pf_cd = st.multiselect("CD(s):", options=sorted(df_perfil["CD"].unique().tolist()), default=[], placeholder="Todos", key="s4_pf_cd")
+            with pf1:
+                _pf_cam = st.multiselect("Camión:", options=sorted([str(c) for c in df_perfil["Camion"].dropna().unique()]), default=[], placeholder="Todos", key="s4_pf_cam")
+            with pf2:
+                _pf_rec = st.selectbox("Recurrencia:", options=["Todas", "🔴 Crónico", "🟡 Moderado", "🟢 Puntual"], index=0, key="s4_pf_rec")
+            with pf3:
+                _pf_int = st.selectbox("Interno:", options=["Todos"] + sorted([str(i) for i in df_perfil["Interno"].dropna().unique()]), index=0, key="s4_pf_int")
+            with pf4:
+                _pf_min = st.number_input("Mín. visitas:", min_value=1, max_value=100, value=5, step=1, key="s4_pf_min")
+
+            _df_pf = df_perfil[df_perfil["Visitas"] >= int(_pf_min)].copy()
+            if _pf_cd:
+                _df_pf = _df_pf[_df_pf["CD"].isin(set(_pf_cd))]
+            if _pf_cam:
+                _df_pf = _df_pf[_df_pf["Camion"].astype(str).isin(set(_pf_cam))]
+            if _pf_rec != "Todas":
+                _df_pf = _df_pf[_df_pf["Recurrencia"] == _pf_rec]
+            if _pf_int != "Todos":
+                _df_pf = _df_pf[_df_pf["Interno"].astype(str) == _pf_int]
+
+            if not _df_pf.empty:
+                _top_pf = _df_pf.head(15).copy()
+                _top_pf["Lbl"] = "Int. " + _top_pf["Interno"].astype(str) + " (CD " + _top_pf["CD"].astype(str) + ")"
+                fig_pf = go.Figure()
+                fig_pf.add_trace(go.Bar(y=_top_pf["Lbl"], x=_top_pf["Est_le60"], name="≤60m", orientation="h", marker_color="#16a34a"))
+                fig_pf.add_trace(go.Bar(y=_top_pf["Lbl"], x=_top_pf["Est_60_90"], name="1:00–1:30", orientation="h", marker_color="#2563eb"))
+                fig_pf.add_trace(go.Bar(y=_top_pf["Lbl"], x=_top_pf["Est_90_120"], name="1:30–2:00", orientation="h", marker_color="#f59e0b"))
+                fig_pf.add_trace(go.Bar(y=_top_pf["Lbl"], x=_top_pf["Est_gt120"], name=">2:00", orientation="h", marker_color="#dc2626"))
+                fig_pf.update_layout(
+                    barmode="stack",
+                    title=dict(text="Top 15 Camiones con mayor % de Estadías >60 min en Tienda", y=0.96, yanchor="top"),
+                    height=max(330, len(_top_pf) * 24 + 100),
+                    margin=dict(l=15, r=15, t=78, b=20),
+                    yaxis=dict(autorange="reversed"),
+                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0, traceorder="normal"),
+                )
+                st.plotly_chart(fig_pf, use_container_width=True)
+
+            st.caption(f"Mostrando **{len(_df_pf):,}** camiones/internos (ordenados por `% >60 min` en tienda).")
             st.dataframe(
-                df_perfil[[
+                _df_pf[[
                     "Interno", "CD", "Dominio", "Camion", "Satelital", "Viajes", "Visitas",
                     "Est_le60", "Est_60_90", "Est_90_120", "Est_gt120", "% >60 min", "Recurrencia",
                     "Med_CD", "Pct_CD_gt90", "Med_1ra", "Vel_1ra", "Kms_Viaje", "Med_Tda"
@@ -7153,6 +7284,112 @@ with tab4:
             )
         else:
             st.info("No hay estadías limpias para calcular el perfil operativo de camiones.")
+
+        st.divider()
+
+        # =====================================================================
+        # BLOQUE 5: AUDITORÍA DE FLOTA — INTERNOS SIN GPS Y SIN SENSOR DE PUERTA
+        # =====================================================================
+        st.markdown("### 5. Auditoría de Flota: Internos sin GPS y sin Sensor de Puerta")
+        st.caption(
+            "Para derivar a Transporte qué unidades necesitan revisión de GPS o colocación de **sensor de puerta trasera**. "
+            "Se considera **viaje sin sensor** cuando **ninguna** parada del viaje registró apertura ni cierre de puerta."
+        )
+        if not st_raw_s4.empty:
+            _has_door_row = st_raw_s4["dt_apertura_puerta"].notna() | st_raw_s4["dt_cierre_puerta"].notna()
+            _trip_sensor = (
+                st_raw_s4.assign(_has_d=_has_door_row, _vis=st_raw_s4["visita_efectiva"])
+                .groupby("Id Viaje", as_index=False)
+                .agg(
+                    Operacion=("Operacion", "first"),
+                    Fecha=("Fecha_Reparto", "first"),
+                    Interno=("Interno", "first"),
+                    Dominio=("Dominio", "first"),
+                    Camion=("Tipo_Vehiculo", "first"),
+                    Satelital=("Satelital", "first"),
+                    Tiene_Sensor=("_has_d", "any"),
+                    Visitas_GPS=("_vis", "sum"),
+                )
+            )
+            _trip_sensor["Sin_Sensor"] = (~_trip_sensor["Tiene_Sensor"]).astype("int8")
+            _trip_sensor["Viaje_Ciego"] = (_trip_sensor["Visitas_GPS"] == 0).astype("int8")
+
+            df_sens_int = _trip_sensor.groupby(["Operacion", "Interno"], as_index=False).agg(
+                Dominio=("Dominio", "first"),
+                Camion=("Camion", "first"),
+                Satelital=("Satelital", "first"),
+                Viajes=("Id Viaje", "count"),
+                Viajes_Sin_Sensor=("Sin_Sensor", "sum"),
+                Viajes_Ciegos=("Viaje_Ciego", "sum"),
+                Dias_Sin_Sensor=("Fecha", lambda s: s[_trip_sensor.loc[s.index, "Sin_Sensor"] == 1].dt.date.nunique()),
+                Ultimo_Dia_Sin_Sensor=("Fecha", lambda s: s[_trip_sensor.loc[s.index, "Sin_Sensor"] == 1].max()),
+            )
+            df_sens_int["% Sin Sensor"] = np.where(df_sens_int["Viajes"] > 0, (df_sens_int["Viajes_Sin_Sensor"] / df_sens_int["Viajes"] * 100).round(1), 0.0)
+            df_sens_int["% Sin GPS"] = np.where(df_sens_int["Viajes"] > 0, (df_sens_int["Viajes_Ciegos"] / df_sens_int["Viajes"] * 100).round(1), 0.0)
+            df_sens_int["CD"] = df_sens_int["Operacion"].astype(int).astype(str)
+            df_sens_int["Estado Sensor"] = np.where(
+                df_sens_int["% Sin Sensor"] >= 90,
+                "🔴 Colocar sensor",
+                np.where(df_sens_int["% Sin Sensor"] >= 30, "🟡 Intermitente", "🟢 OK"),
+            )
+            df_sens_int["Últ. Día s/Sensor"] = pd.to_datetime(df_sens_int["Ultimo_Dia_Sin_Sensor"], errors="coerce").dt.strftime("%d/%m/%y").fillna("—")
+
+            sf0, sf1, sf2, sf3 = st.columns([0.85, 0.9, 0.9, 0.9])
+            with sf0:
+                _sf_cd = st.multiselect("CD(s):", options=sorted(df_sens_int["CD"].unique().tolist()), default=[], placeholder="Todos", key="s4_sf_cd")
+            with sf1:
+                _sf_est = st.selectbox("Estado Sensor:", options=["Todos", "🔴 Colocar sensor", "🟡 Intermitente", "🟢 OK"], index=0, key="s4_sf_est")
+            with sf2:
+                _sf_sat = st.multiselect("Satelital:", options=sorted([str(s) for s in df_sens_int["Satelital"].dropna().unique()]), default=[], placeholder="Todos", key="s4_sf_sat")
+            with sf3:
+                _sf_int = st.selectbox("Interno:", options=["Todos"] + sorted([str(i) for i in df_sens_int["Interno"].dropna().unique()]), index=0, key="s4_sf_int")
+
+            _df_sf = df_sens_int.copy()
+            if _sf_cd:
+                _df_sf = _df_sf[_df_sf["CD"].isin(set(_sf_cd))]
+            if _sf_est != "Todos":
+                _df_sf = _df_sf[_df_sf["Estado Sensor"] == _sf_est]
+            if _sf_sat:
+                _df_sf = _df_sf[_df_sf["Satelital"].astype(str).isin(set(_sf_sat))]
+            if _sf_int != "Todos":
+                _df_sf = _df_sf[_df_sf["Interno"].astype(str) == _sf_int]
+
+            _df_sf = _df_sf.sort_values(["Viajes_Sin_Sensor", "% Sin Sensor"], ascending=[False, False]).reset_index(drop=True)
+            _top_sf = _df_sf[_df_sf["Viajes_Sin_Sensor"] > 0].head(15).copy()
+            if not _top_sf.empty:
+                _top_sf["Lbl"] = "Int. " + _top_sf["Interno"].astype(str) + " (CD " + _top_sf["CD"].astype(str) + ")"
+                fig_sf = go.Figure()
+                fig_sf.add_trace(go.Bar(y=_top_sf["Lbl"], x=_top_sf["Viajes_Sin_Sensor"], name="Viajes sin sensor", orientation="h", marker_color="#dc2626", text=_top_sf["Viajes_Sin_Sensor"], textposition="outside"))
+                fig_sf.update_layout(
+                    title=dict(text="Top 15 Internos con más Viajes sin Sensor de Puerta", y=0.96, yanchor="top"),
+                    height=max(320, len(_top_sf) * 24 + 90),
+                    margin=dict(l=15, r=40, t=72, b=20),
+                    yaxis=dict(autorange="reversed"),
+                    showlegend=False,
+                )
+                st.plotly_chart(fig_sf, use_container_width=True)
+
+            st.caption(f"Mostrando **{len(_df_sf):,}** internos.")
+            st.dataframe(
+                _df_sf[[
+                    "Interno", "CD", "Dominio", "Camion", "Satelital", "Viajes",
+                    "Viajes_Sin_Sensor", "% Sin Sensor", "Dias_Sin_Sensor", "Últ. Día s/Sensor",
+                    "Estado Sensor", "Viajes_Ciegos", "% Sin GPS"
+                ]].rename(columns={
+                    "Camion": "Camión",
+                    "Viajes_Sin_Sensor": "Viajes s/Sensor",
+                    "Dias_Sin_Sensor": "Días s/Sensor",
+                    "Viajes_Ciegos": "Viajes s/GPS",
+                }),
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "Interno": st.column_config.TextColumn("Interno", pinned=True, width="small"),
+                    "CD": st.column_config.TextColumn("CD", pinned=True, width="small"),
+                    "% Sin Sensor": st.column_config.ProgressColumn("% s/Sensor", format="%.0f%%", min_value=0, max_value=100, width="small"),
+                    "% Sin GPS": st.column_config.ProgressColumn("% s/GPS", format="%.0f%%", min_value=0, max_value=100, width="small"),
+                },
+            )
 
         st.divider()
 
