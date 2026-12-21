@@ -486,7 +486,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 74):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 76):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -1323,8 +1323,51 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
         .merge(st_1ra_viaje, on="Id Viaje", how="left")
     )
     trips_pre_s5 = dq_trips.merge(st_tt_def, on="Id Viaje", how="left")
-    trips_pre_s5["dt_ini_cd"] = pd.to_datetime(trips_pre_s5["Ini_CD_Origen"], format="%d/%m/%Y %H:%M:%S", errors="coerce")
-    trips_pre_s5["dt_fin_cd"] = pd.to_datetime(trips_pre_s5["Fin_CD_Origen"], format="%d/%m/%Y %H:%M:%S", errors="coerce")
+    trips_pre_s5["_u_dt_ini_cd"] = pd.to_datetime(trips_pre_s5["Ini_CD_Origen"], format="%d/%m/%Y %H:%M:%S", errors="coerce")
+    trips_pre_s5["_u_dt_fin_cd"] = pd.to_datetime(trips_pre_s5["Fin_CD_Origen"], format="%d/%m/%Y %H:%M:%S", errors="coerce")
+    trips_pre_s5["_u_est_cd"] = pd.to_numeric(trips_pre_s5["Estadia_CD_Origen"], errors="coerce")
+    if not sial_lut.empty:
+        trips_pre_s5 = trips_pre_s5.merge(
+            sial_lut[["Ref_Clean", "SIAL_dt_ini", "SIAL_dt_fin", "SIAL_Estadia_min"]],
+            on="Ref_Clean",
+            how="left",
+        )
+    else:
+        trips_pre_s5["SIAL_dt_ini"] = pd.NaT
+        trips_pre_s5["SIAL_dt_fin"] = pd.NaT
+        trips_pre_s5["SIAL_Estadia_min"] = np.nan
+
+    _sial_ok_s5 = (
+        trips_pre_s5["SIAL_Estadia_min"].notna()
+        & (trips_pre_s5["SIAL_Estadia_min"] >= 15.0)
+        & (trips_pre_s5["SIAL_Estadia_min"] <= 240.0)
+        & trips_pre_s5["SIAL_dt_ini"].notna()
+        & trips_pre_s5["SIAL_dt_fin"].notna()
+        & (
+            trips_pre_s5["Ini_Primera_Tienda"].isna()
+            | (trips_pre_s5["SIAL_dt_fin"] <= trips_pre_s5["Ini_Primera_Tienda"] + pd.Timedelta(minutes=1))
+        )
+    )
+    trips_pre_s5["Fuente_CD_S5"] = np.where(
+        _sial_ok_s5,
+        "SIAL",
+        np.where(trips_pre_s5["CD_Origen_OK"], "UNIGIS", "Sin dato"),
+    )
+    trips_pre_s5["CD_Origen_OK"] = _sial_ok_s5 | trips_pre_s5["CD_Origen_OK"]
+    trips_pre_s5["dt_ini_cd"] = pd.to_datetime(
+        np.where(_sial_ok_s5, trips_pre_s5["SIAL_dt_ini"], trips_pre_s5["_u_dt_ini_cd"]),
+        errors="coerce",
+    )
+    trips_pre_s5["dt_fin_cd"] = pd.to_datetime(
+        np.where(_sial_ok_s5, trips_pre_s5["SIAL_dt_fin"], trips_pre_s5["_u_dt_fin_cd"]),
+        errors="coerce",
+    )
+    trips_pre_s5["Estadia_CD_Origen"] = np.where(
+        _sial_ok_s5,
+        trips_pre_s5["SIAL_Estadia_min"],
+        trips_pre_s5["_u_est_cd"],
+    )
+    trips_pre_s5.drop(columns=["_u_dt_ini_cd", "_u_dt_fin_cd", "_u_est_cd", "SIAL_dt_ini", "SIAL_dt_fin", "SIAL_Estadia_min"], inplace=True)
     ic_pre = _clean_int_str(trips_pre_s5["Interno"]).fillna(trips_pre_s5["Interno"].fillna("").astype(str).str.strip())
     dom_pre = trips_pre_s5["Dominio"].fillna("S/D").astype(str).str.strip().str.upper()
     trips_pre_s5["Interno_Clean"] = np.where(ic_pre.isin(["", "0", "S/D", "NAN", "None"]), "S/D (" + dom_pre + ")", ic_pre)
@@ -2928,7 +2971,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v74")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v76")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -7955,8 +7998,8 @@ with tab5:
     def _render_tab5_viajes_only_fragment():
         st.subheader("Viajes: Duración, Composición y Eficiencia por Recorrido")
         st.caption(
-            "Analiza cada **viaje individual** desde el inicio de carga en CD hasta la salida de la última tienda (`Estadía CD + Tiempo en Viaje + Estadía Tiendas`), "
-            "comparando **Solo Datos Reales** vs. **Base Estimada con Estadía CD Ajustable**."
+            "Analiza cada **viaje individual** desde el inicio de carga en CD hasta la salida de la última tienda (`Estadía CD + Tiempo en Viaje + Estadía Tiendas`). "
+            "Prioriza **SIAL** para entrada/salida y estadía en CD cuando está disponible y sin solapamiento; si no, usa **UNIGIS**."
         )
 
         cat_v5_top_sel = st.radio(
@@ -9962,7 +10005,129 @@ with tab6:
             else:
                 st.info("No hay jornadas Cercanas limpias en el modo activo.")
 
+
+        st.divider()
+        st.markdown("### 🔍 Trazabilidad Completa de la Jornada por Interno")
+        st.caption("Elegí una **Fecha**, **CD** e **Interno** para ver la línea de tiempo paso a paso de todo lo que hizo esa unidad en el día (CD Origen, entregas, horarios de puerta, traslados y retornos).")
+
+        _t6_src_u = data["audit_raw_u"].copy()
+        _t6_src_u = _t6_src_u[(_t6_src_u["Fecha_Reparto"] >= d_start) & (_t6_src_u["Fecha_Reparto"] <= d_end)]
+        if filter_ops_active:
+            _t6_src_u = _t6_src_u[_t6_src_u["Operacion"].isin(set(selected_ops))]
+        if selected_trans:
+            _t6_src_u = _t6_src_u[_t6_src_u["Transportista"].isin(set(selected_trans))]
+
+        if not _t6_src_u.empty:
+            _t6_src_u["_f_str"] = _t6_src_u["Fecha_Reparto"].dt.strftime("%d/%m/%Y").fillna("")
+            _t6_src_u["_cd_str"] = _t6_src_u["Operacion"].astype("Int64").astype(str)
+            _t6_src_u["_int_str"] = _t6_src_u["Interno"].fillna("S/D").astype(str).str.strip()
+
+            _tf1, _tf2, _tf3, _tf4 = st.columns([1.0, 0.85, 1.0, 1.15])
+            _f_opts_t6 = sorted([x for x in _t6_src_u["_f_str"].unique().tolist() if x], reverse=True)
+            with _tf1:
+                _sel_f_t6 = st.selectbox("Fecha:", options=_f_opts_t6, index=0, key="s6_traz_fecha")
+            _df_tr1 = _t6_src_u[_t6_src_u["_f_str"] == _sel_f_t6]
+
+            _cd_opts_t6 = ["Todos"] + sorted([x for x in _df_tr1["_cd_str"].unique().tolist() if x and x != "<NA>"])
+            with _tf2:
+                _sel_cd_t6 = st.selectbox("CD:", options=_cd_opts_t6, index=0, key="s6_traz_cd")
+            _df_tr2 = _df_tr1 if _sel_cd_t6 == "Todos" else _df_tr1[_df_tr1["_cd_str"] == _sel_cd_t6]
+
+            _int_opts_t6 = sorted([x for x in _df_tr2["_int_str"].unique().tolist() if x and x != "nan"])
+            with _tf3:
+                _sel_int_t6 = st.selectbox("Interno:", options=_int_opts_t6, index=0, key="s6_traz_int")
+            _df_tr3 = _df_tr2[_df_tr2["_int_str"] == _sel_int_t6].copy()
+
+            _ref_opts_t6 = ["Todos los viajes"] + sorted([str(x) for x in _df_tr3["Ref_Clean"].dropna().unique().tolist()])
+            with _tf4:
+                _sel_ref_t6 = st.selectbox("Contador Transp.:", options=_ref_opts_t6, index=0, key="s6_traz_ref")
+            if _sel_ref_t6 != "Todos los viajes":
+                _df_tr3 = _df_tr3[_df_tr3["Ref_Clean"].astype(str) == _sel_ref_t6].copy()
+
+            # Enriquecer con SIAL para CD Origen si existe
+            _sial_t6 = data.get("sial_lut", pd.DataFrame())
+            if not _sial_t6.empty and not _df_tr3.empty:
+                _df_tr3 = _df_tr3.merge(
+                    _sial_t6[["Ref_Clean", "SIAL_dt_ini", "SIAL_dt_fin", "SIAL_Estadia_min"]],
+                    on="Ref_Clean",
+                    how="left",
+                )
+            else:
+                _df_tr3["SIAL_dt_ini"] = pd.NaT
+                _df_tr3["SIAL_dt_fin"] = pd.NaT
+                _df_tr3["SIAL_Estadia_min"] = np.nan
+
+            _is_cd_orig_t6 = (_df_tr3["Tipo de Zona"] == "CD - Carga") & (_df_tr3.get("cd_seq", pd.Series(0, index=_df_tr3.index)) == 1)
+            _use_sial_t6 = _is_cd_orig_t6 & _df_tr3["SIAL_dt_ini"].notna() & _df_tr3["SIAL_dt_fin"].notna()
+            _df_tr3["_dt_ini_show"] = pd.to_datetime(np.where(_use_sial_t6, _df_tr3["SIAL_dt_ini"], _df_tr3["dt_ini_real"]), errors="coerce")
+            _df_tr3["_dt_fin_show"] = pd.to_datetime(np.where(_use_sial_t6, _df_tr3["SIAL_dt_fin"], _df_tr3["dt_fin_real"]), errors="coerce")
+            _df_tr3["_est_show"] = np.where(_use_sial_t6, _df_tr3["SIAL_Estadia_min"], _df_tr3["Tiempo de Estadia"])
+            _df_tr3["_fuente_show"] = np.where(_use_sial_t6, "SIAL", "UNIGIS")
+
+            # Ordenar cronológicamente
+            _df_tr3 = _df_tr3.sort_values(["_dt_ini_show", "Id Viaje", "Orden Visita Zona"], na_position="last").reset_index(drop=True)
+
+            # Mini resumen de la jornada del interno
+            _v_cnt_t6 = int(_df_tr3["Id Viaje"].nunique())
+            _tda_cnt_t6 = int(_df_tr3[_df_tr3["Tipo de Zona"] == "Tienda"]["Tienda_Cod"].nunique())
+            _kms_t6 = float(_df_tr3.groupby("Id Viaje")["KMS Total Viaje_num"].first().fillna(0).sum()) if "KMS Total Viaje_num" in _df_tr3.columns else 0.0
+            _ini_j_t6 = _df_tr3["_dt_ini_show"].dropna().min()
+            _fin_j_t6 = _df_tr3["_dt_fin_show"].dropna().max()
+            _dur_j_t6 = ((_fin_j_t6 - _ini_j_t6).total_seconds() / 3600.0) if (pd.notna(_ini_j_t6) and pd.notna(_fin_j_t6) and _fin_j_t6 >= _ini_j_t6) else np.nan
+            _fuentes_t6 = ", ".join(sorted(_df_tr3["_fuente_show"].unique().tolist()))
+
+            _mk1, _mk2, _mk3, _mk4 = st.columns(4)
+            with _mk1:
+                st.metric("Viajes en el día", f"{_v_cnt_t6}")
+            with _mk2:
+                st.metric("Tiendas visitadas", f"{_tda_cnt_t6}")
+            with _mk3:
+                st.metric("Duración Jornada", f"{_dur_j_t6:.1f} hs" if pd.notna(_dur_j_t6) else "S/D")
+            with _mk4:
+                st.metric("Kms Totales", f"{_kms_t6:.1f} km")
+
+            st.caption(f"Fuentes utilizadas: **{_fuentes_t6}**")
+
+            # Armar tabla paso a paso
+            _t6_geo = (
+                dq_stores_filt[["Tienda_Cod", "Localidad"]]
+                .dropna(subset=["Tienda_Cod"])
+                .drop_duplicates("Tienda_Cod")
+                .set_index("Tienda_Cod")["Localidad"]
+                .to_dict()
+            )
+            _df_tr3["Evento"] = np.where(
+                _df_tr3["Tipo de Zona"] == "CD - Carga",
+                np.where(_df_tr3.get("cd_seq", 1) == 1, "🏭 CD Origen", "🔄 Retorno CD"),
+                "🏪 Tienda " + _df_tr3["Tienda_Cod"].fillna("").astype(str),
+            )
+            _df_tr3["Localidad"] = _df_tr3["Tienda_Cod"].map(_t6_geo).fillna("—")
+            _df_tr3["Llegada"] = _df_tr3["_dt_ini_show"].dt.strftime("%H:%M").fillna("—")
+            _df_tr3["Ini. Desc."] = _df_tr3["dt_apertura_puerta"].dt.strftime("%H:%M").fillna("—") if "dt_apertura_puerta" in _df_tr3.columns else "—"
+            _df_tr3["Fin Desc."] = _df_tr3["dt_cierre_puerta"].dt.strftime("%H:%M").fillna("—") if "dt_cierre_puerta" in _df_tr3.columns else "—"
+            _df_tr3["Salida"] = _df_tr3["_dt_fin_show"].dt.strftime("%H:%M").fillna("—")
+            _df_tr3["Estadía (min)"] = pd.to_numeric(_df_tr3["_est_show"], errors="coerce").round(0)
+            _df_tr3["T. Viaje (min)"] = pd.to_numeric(_df_tr3["Tiempo en Viaje"], errors="coerce").round(0) if "Tiempo en Viaje" in _df_tr3.columns else np.nan
+            _df_tr3["Kms"] = pd.to_numeric(_df_tr3["KMS Parada_num"], errors="coerce").round(1) if "KMS Parada_num" in _df_tr3.columns else np.nan
+            _df_tr3["Vel. (km/h)"] = pd.to_numeric(_df_tr3["Velocidad Real Calculada_num"], errors="coerce").round(1) if "Velocidad Real Calculada_num" in _df_tr3.columns else np.nan
+
+            st.dataframe(
+                _df_tr3[[
+                    "Ref_Clean", "Evento", "Localidad", "Llegada", "Ini. Desc.", "Fin Desc.", "Salida",
+                    "Estadía (min)", "T. Viaje (min)", "Kms", "Vel. (km/h)", "_fuente_show"
+                ]].rename(columns={"Ref_Clean": "Contador Transp.", "_fuente_show": "Fuente"}),
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "Contador Transp.": st.column_config.TextColumn("Contador Transp.", pinned=True),
+                    "Evento": st.column_config.TextColumn("Evento", pinned=True),
+                },
+            )
+        else:
+            st.info("No hay registros de jornadas para el rango y filtros seleccionados.")
+
     _render_tab6_jornadas_rotacion_fragment()
+
 
 
 # =============================================================================
