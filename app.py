@@ -523,7 +523,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 86):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 87):
     # 1. Lectura de archivos Excel
     df_a_raw = _read_excel_cached_parquet(amrepa_bytes, sheet_name=0, cache_tag="amrepa")
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -1413,24 +1413,11 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
     trips_pre_s5["_is_lejana"] = (trips_pre_s5["Categoria"] == "Lejana").astype(int)
 
     def _compact_df(df_x: pd.DataFrame) -> pd.DataFrame:
-        n_rows = len(df_x)
-        cat_skip = {
-            "Ref_Clean", "Ref Externa Viaje", "Set_Tiendas_WMS", "Set_Tiendas_TMS",
-            "Lista_Faltan_TMS", "Lista_Extra_TMS", "Ids_Viaje", "Observacion",
-            "Detalle_Viajes_Dia", "Refs_Viajes_Dia", "Ini_CD_Origen", "Fin_CD_Origen",
-            "Inicio Horario Visita Real", "Fecha Hora Salida",
-        }
         for c in df_x.columns:
             if pd.api.types.is_float_dtype(df_x[c]):
                 df_x[c] = df_x[c].astype("float32")
             elif df_x[c].dtype == "int64":
                 df_x[c] = df_x[c].astype("int32")
-            elif df_x[c].dtype == "object" and c not in cat_skip and n_rows >= 500:
-                try:
-                    if df_x[c].nunique(dropna=True) < max(60, int(n_rows * 0.15)):
-                        df_x[c] = df_x[c].astype("category")
-                except Exception:
-                    pass
         return df_x
 
     master_trips = _compact_df(master_trips)
@@ -3023,7 +3010,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v86")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v87")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
