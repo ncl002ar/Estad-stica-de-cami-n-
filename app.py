@@ -14,6 +14,43 @@ import streamlit as st
 _ui_fragment = getattr(st, "fragment", getattr(st, "experimental_fragment", lambda f: f))
 dias_es = {0: "Lun", 1: "Mar", 2: "Mié", 3: "Jue", 4: "Vie", 5: "Sáb", 6: "Dom"}
 
+# -----------------------------------------------------------------------------
+# CACHÉ AUTOMÁTICO EN PARQUET (CON FALLBACK SEGURO SI NO ESTÁ PYARROW)
+# -----------------------------------------------------------------------------
+import hashlib
+
+try:
+    import pyarrow  # noqa: F401
+    HAS_PARQUET = True
+except ImportError:
+    HAS_PARQUET = False
+
+
+def _read_excel_cached_parquet(file_bytes: bytes, sheet_name=0, cache_tag: str = "xlsx") -> pd.DataFrame:
+    """Lee un Excel y lo cachea en disco como .parquet (si pyarrow está disponible)
+    para acelerar arranques posteriores y bajar el pico de memoria RAM."""
+    if not HAS_PARQUET or not file_bytes:
+        return pd.read_excel(io.BytesIO(file_bytes), sheet_name=sheet_name)
+    h = hashlib.md5(file_bytes[:65536] + str(len(file_bytes)).encode()).hexdigest()[:12]
+    sh_tag = str(sheet_name).replace(" ", "_").replace("/", "_")[:24]
+    p_path = os.path.join(tempfile.gettempdir(), f"camion_pq_{cache_tag}_{sh_tag}_{h}.parquet")
+    if os.path.exists(p_path):
+        try:
+            return pd.read_parquet(p_path)
+        except Exception:
+            pass
+    df = pd.read_excel(io.BytesIO(file_bytes), sheet_name=sheet_name)
+    try:
+        df_pq = df.copy()
+        for c in df_pq.columns:
+            if df_pq[c].dtype == "object":
+                df_pq[c] = df_pq[c].astype(str).replace({"nan": None, "NaT": None, "None": None})
+        df_pq.to_parquet(p_path, index=False)
+    except Exception:
+        pass
+    return df
+
+
 try:
     import gdown
     HAS_GDOWN = True
@@ -310,7 +347,7 @@ def _build_nomina_lookup(nomina_bytes: bytes | None) -> pd.DataFrame:
     if nomina_bytes is None:
         return pd.DataFrame(columns=["Interno_Nom", "Tipo_Vehiculo_Nom", "Satelital_Nom", "Empresa_Nom"])
     try:
-        df_n = pd.read_excel(io.BytesIO(nomina_bytes), sheet_name=0)
+        df_n = _read_excel_cached_parquet(nomina_bytes, sheet_name=0, cache_tag="nomina")
     except Exception:
         return pd.DataFrame(columns=["Interno_Nom", "Tipo_Vehiculo_Nom", "Satelital_Nom", "Empresa_Nom"])
 
@@ -373,7 +410,7 @@ def _build_zona_lookup(zona_bytes: bytes | None) -> pd.DataFrame:
     if zona_bytes is None:
         return pd.DataFrame(columns=cols)
     try:
-        df_z = pd.read_excel(io.BytesIO(zona_bytes), sheet_name=0)
+        df_z = _read_excel_cached_parquet(zona_bytes, sheet_name=0, cache_tag="zona")
     except Exception:
         return pd.DataFrame(columns=cols)
     if "TIENDA" not in df_z.columns:
@@ -422,9 +459,9 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
     try:
         xls_s = pd.ExcelFile(io.BytesIO(sial_bytes))
         sh_det = "Detalle viajes" if "Detalle viajes" in xls_s.sheet_names else xls_s.sheet_names[0]
-        df_s = pd.read_excel(io.BytesIO(sial_bytes), sheet_name=sh_det)
+        df_s = _read_excel_cached_parquet(sial_bytes, sheet_name=sh_det, cache_tag="sial_det")
         if "BDCTCG" in xls_s.sheet_names:
-            df_b = pd.read_excel(io.BytesIO(sial_bytes), sheet_name="BDCTCG")
+            df_b = _read_excel_cached_parquet(sial_bytes, sheet_name="BDCTCG", cache_tag="sial_bdctcg")
         else:
             df_b = pd.DataFrame()
     except Exception:
@@ -486,16 +523,16 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 84):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 85):
     # 1. Lectura de archivos Excel
-    df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
+    df_a_raw = _read_excel_cached_parquet(amrepa_bytes, sheet_name=0, cache_tag="amrepa")
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
     sheet_u = (
         "Supply - Reporte Seguimiento De"
         if "Supply - Reporte Seguimiento De" in xls_u.sheet_names
         else xls_u.sheet_names[0]
     )
-    df_u_raw = pd.read_excel(io.BytesIO(unigis_bytes), sheet_name=sheet_u)
+    df_u_raw = _read_excel_cached_parquet(unigis_bytes, sheet_name=sheet_u, cache_tag="unigis")
     nomina_lut = _build_nomina_lookup(nomina_bytes)
     zona_lut = _build_zona_lookup(zona_bytes)
     sial_lut = _build_sial_lookup(sial_bytes)
@@ -1376,11 +1413,24 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
     trips_pre_s5["_is_lejana"] = (trips_pre_s5["Categoria"] == "Lejana").astype(int)
 
     def _compact_df(df_x: pd.DataFrame) -> pd.DataFrame:
+        n_rows = len(df_x)
+        cat_skip = {
+            "Ref_Clean", "Ref Externa Viaje", "Set_Tiendas_WMS", "Set_Tiendas_TMS",
+            "Lista_Faltan_TMS", "Lista_Extra_TMS", "Ids_Viaje", "Observacion",
+            "Detalle_Viajes_Dia", "Refs_Viajes_Dia", "Ini_CD_Origen", "Fin_CD_Origen",
+            "Inicio Horario Visita Real", "Fecha Hora Salida",
+        }
         for c in df_x.columns:
             if pd.api.types.is_float_dtype(df_x[c]):
                 df_x[c] = df_x[c].astype("float32")
             elif df_x[c].dtype == "int64":
                 df_x[c] = df_x[c].astype("int32")
+            elif df_x[c].dtype == "object" and c not in cat_skip and n_rows >= 500:
+                try:
+                    if df_x[c].nunique(dropna=True) < max(60, int(n_rows * 0.15)):
+                        df_x[c] = df_x[c].astype("category")
+                except Exception:
+                    pass
         return df_x
 
     master_trips = _compact_df(master_trips)
@@ -2973,7 +3023,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v84")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v85")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
