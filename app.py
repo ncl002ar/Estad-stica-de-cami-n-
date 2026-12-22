@@ -523,7 +523,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 91):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 92):
     # 1. Lectura de archivos Excel
     df_a_raw = _read_excel_cached_parquet(amrepa_bytes, sheet_name=0, cache_tag="amrepa")
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -3010,7 +3010,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v91")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v92")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -9689,6 +9689,10 @@ with tab6:
                 # Ordenar agrupando cada viaje junto (CD Origen -> Tiendas -> Retorno CD)
                 _df_tr3["_ord_grp"] = np.where(_is_cd_orig_t6, 0, np.where(_is_ret_t6, 2, 1))
                 _df_tr3 = _df_tr3.sort_values(["_f_str", "_int_str", "Ref_Clean", "_ord_grp", "_dt_ini_show"], na_position="last").reset_index(drop=True)
+                # RECALCULAR máscaras después del sort/reset_index para evitar desfasaje de filas en Zona/I.Desc/F.Desc/Viaje/Kms/Vel
+                _is_cd_orig_t6 = (_df_tr3["Tipo de Zona"] == "CD - Carga") & (_df_tr3.get("cd_seq", pd.Series(0, index=_df_tr3.index)) == 1)
+                _is_ret_t6 = (_df_tr3["Tipo de Zona"] == "CD - Carga") & (_df_tr3.get("cd_seq", pd.Series(0, index=_df_tr3.index)) > 1)
+                _is_tda_t6 = ~(_is_cd_orig_t6 | _is_ret_t6)
 
                 _t6_geo = dq_stores_filt[["Tienda_Cod", "Localidad"]].dropna(subset=["Tienda_Cod"]).drop_duplicates("Tienda_Cod").set_index("Tienda_Cod")["Localidad"].to_dict()
                 _df_tr3["Zona"] = np.where(
@@ -10288,6 +10292,10 @@ with tab6:
 
                     _det_ex["_ord_e"] = np.where(_is_cd_ex, 0, np.where(_is_ret_ex, 2, 1))
                     _det_ex = _det_ex.sort_values(["_f_str", "_int_str", "Ref_Clean", "_ord_e", "_dt_ini_e"], na_position="last").reset_index(drop=True)
+                    # RECALCULAR máscaras después del sort/reset_index para evitar desfasaje de filas
+                    _is_cd_ex = (_det_ex["Tipo de Zona"] == "CD - Carga") & (_det_ex.get("cd_seq", pd.Series(0, index=_det_ex.index)) == 1)
+                    _is_ret_ex = (_det_ex["Tipo de Zona"] == "CD - Carga") & (_det_ex.get("cd_seq", pd.Series(0, index=_det_ex.index)) > 1)
+                    _is_tda_ex = ~(_is_cd_ex | _is_ret_ex)
 
                     _geo_ex = dq_stores_filt[["Tienda_Cod", "Localidad"]].dropna(subset=["Tienda_Cod"]).drop_duplicates("Tienda_Cod").set_index("Tienda_Cod")["Localidad"].to_dict() if not dq_stores_filt.empty else {}
                     _det_ex["Zona"] = np.where(
