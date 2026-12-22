@@ -486,7 +486,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 81):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 82):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -2971,7 +2971,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v81")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v82")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -5979,15 +5979,26 @@ with tab3:
                     piv_frj_tda = pd.concat([piv_frj_tda, _tot_hr_tda.to_frame("TOTAL").T])
 
                     z_mat = piv_frj_med.values if frj_met_lbl.startswith("Mediana") else piv_frj_cnt.values
-                    x_hrs = [f"{int(h):02d}h" for h in piv_frj_med.columns]
+                    x_hrs = [
+                        f"{int(h):02d}h<br>{int(_tot_hr_cnt.loc[h])}v/{int(_tot_hr_tda.loc[h])}t"
+                        for h in piv_frj_med.columns
+                    ]
                     txt_mat_list = []
                     for r_idx in piv_frj_med.index:
                         row_t = []
                         for c_idx in piv_frj_med.columns:
                             mv = piv_frj_med.loc[r_idx, c_idx]
                             cv = int(piv_frj_cnt.loc[r_idx, c_idx])
+                            tv_u = int(piv_frj_tda.loc[r_idx, c_idx])
                             if pd.notna(mv) and cv > 0:
-                                row_t.append(f"{int(mv)}m<br>({cv})" if frj_met_lbl.startswith("Mediana") else f"{cv}")
+                                if r_idx == "TOTAL":
+                                    row_t.append(
+                                        f"{int(mv)}m<br>{cv}v/{tv_u}t"
+                                        if frj_met_lbl.startswith("Mediana")
+                                        else f"{cv}v<br>{tv_u}t"
+                                    )
+                                else:
+                                    row_t.append(f"{int(mv)}m<br>({cv})" if frj_met_lbl.startswith("Mediana") else f"{cv}")
                             else:
                                 row_t.append("")
                         txt_mat_list.append(row_t)
@@ -6023,7 +6034,7 @@ with tab3:
                     fig_frj.update_layout(
                         height=max(320, len(piv_frj_med.index) * 34 + 90),
                         margin=dict(l=20, r=20, t=30, b=20),
-                        xaxis_title="Hora de Entrada a Zona",
+                        xaxis_title="Hora de Entrada a Zona (v = visitas · t = tiendas únicas)",
                         yaxis_title="",
                     )
                     st.plotly_chart(fig_frj, use_container_width=True)
@@ -9514,13 +9525,20 @@ with tab6:
             )
             _t6_src_u = _t6_src_u.merge(_j_span[["_f_str", "_cd_str", "_int_str", "_j_hs", "_j_rng"]], on=["_f_str", "_cd_str", "_int_str"], how="left")
 
-            _tf_cat, _tf0, _tf1, _tf2, _tf3, _tf4, _tf5 = st.columns([0.78, 0.8, 0.8, 0.65, 0.78, 0.78, 0.78])
+            # Mapear Tipo de Viaje (1 tienda / 2 tiendas / 3 tiendas / Rutas +3 tiendas) desde dq_trips_filt
+            _tv_map_t6 = dq_trips_filt.set_index("Id Viaje")["Tipo_Viaje"].to_dict() if not dq_trips_filt.empty else {}
+            _t6_src_u["Tipo_Viaje"] = _t6_src_u["Id Viaje"].map(_tv_map_t6).fillna("Sin dato")
+
+            _tf_cat, _tf_tv, _tf0, _tf1, _tf2, _tf3, _tf4, _tf5 = st.columns([0.72, 0.88, 0.74, 0.74, 0.58, 0.72, 0.72, 0.72])
             with _tf_cat:
                 _sel_cat_t6 = st.selectbox("Categoría:", options=["Todas", "Cercana", "Lejana"], index=0, key="s6_traz_cat")
             _df_tr_cat = _t6_src_u if _sel_cat_t6 == "Todas" else _t6_src_u[_t6_src_u["Categoria"].fillna("Sin dato").astype(str) == _sel_cat_t6]
+            with _tf_tv:
+                _sel_tv_t6 = st.selectbox("Tipo Viaje:", options=["Todos", "1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas"], index=0, key="s6_traz_tv")
+            _df_tr_tv = _df_tr_cat if _sel_tv_t6 == "Todos" else _df_tr_cat[_df_tr_cat["Tipo_Viaje"] == _sel_tv_t6]
             with _tf0:
-                _sel_rng_t6 = st.selectbox("Rango Jornada:", options=["Todos", "< 6h", "6–9h", "9–12h", "> 12h"], index=0, key="s6_traz_rng")
-            _df_tr0 = _df_tr_cat if _sel_rng_t6 == "Todos" else _df_tr_cat[_df_tr_cat["_j_rng"] == _sel_rng_t6]
+                _sel_rng_t6 = st.selectbox("Rango J.:", options=["Todos", "< 6h", "6–9h", "9–12h", "> 12h"], index=0, key="s6_traz_rng")
+            _df_tr0 = _df_tr_tv if _sel_rng_t6 == "Todos" else _df_tr_tv[_df_tr_tv["_j_rng"] == _sel_rng_t6]
 
             _f_opts_t6 = ["Todas"] + sorted([x for x in _df_tr0["_f_str"].unique().tolist() if x], key=lambda s: pd.to_datetime(s, format="%d/%m/%y", errors="coerce"), reverse=True)
             with _tf1:
@@ -9626,11 +9644,13 @@ with tab6:
                 _df_tr3 = _df_tr3.merge(_v_span[["Ref_Clean", "D.V."]], on="Ref_Clean", how="left")
 
                 st.dataframe(
-                    _df_tr3.head(800)[[
-                        "_f_str", "_int_str", "Dominio", "Ref_Clean", "_rot_dia", "Zona", "Localidad",
+                    _df_tr3.assign(
+                        _tv_c=_df_tr3["Tipo_Viaje"].replace({"1 tienda": "1T", "2 tiendas": "2T", "3 tiendas": "3T", "Rutas +3 tiendas": "R+3"})
+                    ).head(800)[[
+                        "_f_str", "_int_str", "Dominio", "Ref_Clean", "_rot_dia", "_tv_c", "Zona", "Localidad",
                         "Lleg.", "I.Desc", "F.Desc", "Sal.", "Est.(m)", "Viaje(m)",
                         "Kms", "Vel.", "D.V.", "D.J.", "_fuente_show"
-                    ]].rename(columns={"_f_str": "Fecha", "_int_str": "Int.", "Dominio": "Dom.", "Ref_Clean": "Ref.", "_rot_dia": "Rot.", "_fuente_show": "Fte."}),
+                    ]].rename(columns={"_f_str": "Fecha", "_int_str": "Int.", "Dominio": "Dom.", "Ref_Clean": "Ref.", "_rot_dia": "Rot.", "_tv_c": "T.V.", "_fuente_show": "Fte."}),
                     use_container_width=True,
                     hide_index=True,
                     column_config={
@@ -9638,7 +9658,8 @@ with tab6:
                         "Int.": st.column_config.TextColumn("Int.", width=48),
                         "Dom.": st.column_config.TextColumn("Dom.", width=66),
                         "Ref.": st.column_config.TextColumn("Ref.", width=82),
-                        "Rot.": st.column_config.NumberColumn("Rot.", format="%d", width=36),
+                        "Rot.": st.column_config.NumberColumn("Rot.", format="%d", width=34),
+                        "T.V.": st.column_config.TextColumn("T.V.", width=38),
                         "Zona": st.column_config.TextColumn("Zona", width=62),
                         "Localidad": st.column_config.TextColumn("Localidad", width=95),
                         "Lleg.": st.column_config.TextColumn("Lleg.", width=46),
