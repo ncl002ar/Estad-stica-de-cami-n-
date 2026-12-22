@@ -523,7 +523,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 88):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 89):
     # 1. Lectura de archivos Excel
     df_a_raw = _read_excel_cached_parquet(amrepa_bytes, sheet_name=0, cache_tag="amrepa")
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -3010,7 +3010,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v88")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v89")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -10203,22 +10203,66 @@ with tab6:
                 f"duración de viaje **`{_MIN_DUR_V6}–{_MAX_DUR_V6} hs`**, duración de jornada **`{_MIN_DUR_J6}–{_MAX_DUR_J6} hs`**."
             )
             if not jornadas_excl_s6.empty:
-                _mot_counts = jornadas_excl_s6["Motivo_Exclusion_Jornada"].value_counts().reset_index()
+                _jx_base = jornadas_excl_s6.copy()
+                _jx_base["CD"] = _jx_base["Operacion"].astype(int).astype(str)
+                _jx_base["Fecha"] = _jx_base["Fecha_Reparto"].dt.strftime("%d/%m/%y").fillna("")
+
+                # Filtros para profundizar en el error
+                _ex_c0, _ex_c1, _ex_c2, _ex_c3 = st.columns([0.75, 0.75, 1.35, 0.85])
+                with _ex_c0:
+                    _ex_cd_opts = ["Todos"] + sorted(_jx_base["CD"].unique().tolist())
+                    _ex_cd_sel = st.selectbox("CD:", options=_ex_cd_opts, index=0, key="s6_ex_cd")
+                with _ex_c1:
+                    _ex_cat_opts = ["Todas"] + sorted(_jx_base["Categoria_Jornada"].dropna().astype(str).unique().tolist())
+                    _ex_cat_sel = st.selectbox("Categoría:", options=_ex_cat_opts, index=0, key="s6_ex_cat")
+                with _ex_c2:
+                    _ex_mot_opts = ["Todos"] + sorted(_jx_base["Motivo_Exclusion_Jornada"].dropna().astype(str).unique().tolist())
+                    _ex_mot_sel = st.selectbox("Motivo de exclusión:", options=_ex_mot_opts, index=0, key="s6_ex_mot")
+                with _ex_c3:
+                    _ex_int_opts = ["Todos"] + sorted(_jx_base["Interno"].fillna("S/D").astype(str).unique().tolist())
+                    _ex_int_sel = st.selectbox("Interno:", options=_ex_int_opts, index=0, key="s6_ex_int")
+
+                if _ex_cd_sel != "Todos":
+                    _jx_base = _jx_base[_jx_base["CD"] == _ex_cd_sel]
+                if _ex_cat_sel != "Todas":
+                    _jx_base = _jx_base[_jx_base["Categoria_Jornada"].astype(str) == _ex_cat_sel]
+                if _ex_mot_sel != "Todos":
+                    _jx_base = _jx_base[_jx_base["Motivo_Exclusion_Jornada"].astype(str) == _ex_mot_sel]
+                if _ex_int_sel != "Todos":
+                    _jx_base = _jx_base[_jx_base["Interno"].fillna("S/D").astype(str) == _ex_int_sel]
+
+                _mot_counts = _jx_base["Motivo_Exclusion_Jornada"].value_counts().reset_index()
                 _mot_counts.columns = ["Motivo exacto de exclusión", "Jornadas"]
-                _mot_counts["%"] = (_mot_counts["Jornadas"] / len(jornadas_excl_s6) * 100).round(1)
+                _mot_counts["%"] = (_mot_counts["Jornadas"] / max(1, len(_jx_base)) * 100).round(1)
                 st.dataframe(
                     _mot_counts,
                     use_container_width=True,
                     hide_index=True,
                     column_config={"%": st.column_config.NumberColumn("%", format="%.1f%%")},
                 )
-                _jx = jornadas_excl_s6.copy()
-                _jx["Fecha"] = _jx["Fecha_Reparto"].dt.strftime("%d/%m/%Y").fillna("")
-                _jx["CD"] = _jx["Operacion"].astype(int).astype(str)
+
+                _jx = _jx_base.copy()
+                _jx["Ini. CD"] = _jx["Inicio_Jornada"].dt.strftime("%d/%m %H:%M").fillna("Sin dato")
+                _jx["Fin Tda."] = _jx["Fin_Jornada"].dt.strftime("%d/%m %H:%M").fillna("Sin dato")
+                _jx["Kms"] = _jx["KMS_Dia"].round(1)
+                st.caption(f"Mostrando **{len(_jx):,}** jornadas excluidas con el detalle de los viajes involucrados.")
                 st.dataframe(
-                    _jx[["Fecha", "CD", "Interno", "Dominio", "Tipo_Vehiculo", "Viajes_Plan_Dia", "Viajes_OK_Dia", "Duracion_Jornada_hs", "Motivo_Exclusion_Jornada"]]
+                    _jx[[
+                        "Fecha", "CD", "Interno", "Dominio", "Categoria_Jornada", "Detalle_Viajes_Dia",
+                        "Refs_Viajes_Dia", "Ini. CD", "Fin Tda.", "Duracion_Jornada_hs",
+                        "Tiendas_Dia", "Kms", "Viajes_Plan_Dia", "Viajes_OK_Dia", "Motivo_Exclusion_Jornada"
+                    ]]
                     .head(1000)
-                    .rename(columns={"Tipo_Vehiculo": "Camión", "Viajes_Plan_Dia": "Viajes Plan.", "Viajes_OK_Dia": "Viajes OK", "Duracion_Jornada_hs": "Duración (hs)", "Motivo_Exclusion_Jornada": "Motivo"}),
+                    .rename(columns={
+                        "Categoria_Jornada": "Cat.",
+                        "Detalle_Viajes_Dia": "Tipo / Viajes",
+                        "Refs_Viajes_Dia": "Ref. Viaje(s)",
+                        "Duracion_Jornada_hs": "Duración (hs)",
+                        "Tiendas_Dia": "Tdas.",
+                        "Viajes_Plan_Dia": "Plan.",
+                        "Viajes_OK_Dia": "OK",
+                        "Motivo_Exclusion_Jornada": "Motivo",
+                    }),
                     use_container_width=True,
                     hide_index=True,
                 )
