@@ -486,7 +486,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 79):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 81):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -2971,7 +2971,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v79")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v81")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -5926,7 +5926,7 @@ with tab3:
                     frj_dim_lbl = st.radio(
                         "Agrupar filas por:",
                         options=["Top 10 Localidades (más visitas)", "Top 10 Localidades (mayor mediana)", "Top 10 Tiendas (mayor mediana)", "Operación (CD)", "Tipo de Viaje"],
-                        index=0,
+                        index=3,
                         horizontal=True,
                         key="s3_frj_dim_radio",
                     )
@@ -5969,6 +5969,14 @@ with tab3:
                     piv_frj_med = df_frj.pivot_table(index=frj_col, columns="Hora_Entrada", values="Tiempo de Estadia", aggfunc="median").round(0)
                     piv_frj_cnt = df_frj.pivot_table(index=frj_col, columns="Hora_Entrada", values="Tiempo de Estadia", aggfunc="count").fillna(0).astype(int)
                     piv_frj_tda = df_frj.pivot_table(index=frj_col, columns="Hora_Entrada", values="Tienda_Cod", aggfunc="nunique").fillna(0).astype(int)
+
+                    # Agregar fila TOTAL por hora (arriba del mapa de calor)
+                    _tot_hr_med = df_frj.groupby("Hora_Entrada")["Tiempo de Estadia"].median().round(0).reindex(piv_frj_med.columns)
+                    _tot_hr_cnt = df_frj.groupby("Hora_Entrada")["Tiempo de Estadia"].count().reindex(piv_frj_cnt.columns, fill_value=0).astype(int)
+                    _tot_hr_tda = df_frj.groupby("Hora_Entrada")["Tienda_Cod"].nunique().reindex(piv_frj_tda.columns, fill_value=0).astype(int)
+                    piv_frj_med = pd.concat([piv_frj_med, _tot_hr_med.to_frame("TOTAL").T])
+                    piv_frj_cnt = pd.concat([piv_frj_cnt, _tot_hr_cnt.to_frame("TOTAL").T])
+                    piv_frj_tda = pd.concat([piv_frj_tda, _tot_hr_tda.to_frame("TOTAL").T])
 
                     z_mat = piv_frj_med.values if frj_met_lbl.startswith("Mediana") else piv_frj_cnt.values
                     x_hrs = [f"{int(h):02d}h" for h in piv_frj_med.columns]
@@ -9506,10 +9514,13 @@ with tab6:
             )
             _t6_src_u = _t6_src_u.merge(_j_span[["_f_str", "_cd_str", "_int_str", "_j_hs", "_j_rng"]], on=["_f_str", "_cd_str", "_int_str"], how="left")
 
-            _tf0, _tf1, _tf2, _tf3, _tf4, _tf5 = st.columns([0.85, 0.85, 0.72, 0.85, 0.85, 0.85])
+            _tf_cat, _tf0, _tf1, _tf2, _tf3, _tf4, _tf5 = st.columns([0.78, 0.8, 0.8, 0.65, 0.78, 0.78, 0.78])
+            with _tf_cat:
+                _sel_cat_t6 = st.selectbox("Categoría:", options=["Todas", "Cercana", "Lejana"], index=0, key="s6_traz_cat")
+            _df_tr_cat = _t6_src_u if _sel_cat_t6 == "Todas" else _t6_src_u[_t6_src_u["Categoria"].fillna("Sin dato").astype(str) == _sel_cat_t6]
             with _tf0:
                 _sel_rng_t6 = st.selectbox("Rango Jornada:", options=["Todos", "< 6h", "6–9h", "9–12h", "> 12h"], index=0, key="s6_traz_rng")
-            _df_tr0 = _t6_src_u if _sel_rng_t6 == "Todos" else _t6_src_u[_t6_src_u["_j_rng"] == _sel_rng_t6]
+            _df_tr0 = _df_tr_cat if _sel_rng_t6 == "Todos" else _df_tr_cat[_df_tr_cat["_j_rng"] == _sel_rng_t6]
 
             _f_opts_t6 = ["Todas"] + sorted([x for x in _df_tr0["_f_str"].unique().tolist() if x], key=lambda s: pd.to_datetime(s, format="%d/%m/%y", errors="coerce"), reverse=True)
             with _tf1:
@@ -9648,8 +9659,428 @@ with tab6:
 
         st.divider()
 
+        # -------------------------------------------------------------------------
+        # BLOQUE 6: AUDITORÍA DE ROTACIÓN 1 EN CERCANAS (¿POR QUÉ ROTAN 1 VEZ?)
+        # -------------------------------------------------------------------------
+        st.markdown("### 6. Auditoría de Rotación 1 en Cercanas: Diagnóstico y Casos Puntuales")
+        st.caption(
+            "Explica **por qué los camiones en operación Cercana hicieron 1 sola vuelta en el día** en lugar de 2: "
+            "evolución diaria de `Rotación 1 vs. Rotación 2`, clasificación automática de causas operativas, ranking de internos y bitácora caso por caso."
+        )
+
+        if not jornadas_clean_s6.empty:
+            j_cerc_all = jornadas_clean_s6[jornadas_clean_s6["Categoria_Jornada"] == "Cercana"].copy()
+            if not j_cerc_all.empty:
+                r1_f1, r1_f2, r1_f3 = st.columns([1.0, 1.0, 1.15])
+                cds_r1_opts = ["Todos"] + sorted(j_cerc_all["Operacion"].dropna().astype(int).astype(str).unique().tolist())
+                tv_r1_opts = ["Todos"] + sorted(j_cerc_all["Tipo_Vehiculo"].dropna().astype(str).unique().tolist())
+                with r1_f1:
+                    cd_r1_sel = st.selectbox("Operación (CD):", options=cds_r1_opts, index=0, key="s6_r1_cd")
+                with r1_f2:
+                    tv_r1_sel = st.selectbox("Tipo de Camión:", options=tv_r1_opts, index=0, key="s6_r1_tv")
+                with r1_f3:
+                    incl_rutas_r1 = st.checkbox(
+                        "Incluir Rutas (+3 tiendas) en el universo Cercana",
+                        value=False,
+                        help="Por defecto excluye Rutas +3 tiendas porque estructuralmente hacen 1 sola vuelta.",
+                        key="s6_r1_incl_rutas",
+                    )
+
+                j_cerc_sub = j_cerc_all.copy()
+                if not incl_rutas_r1:
+                    j_cerc_sub = j_cerc_sub[~j_cerc_sub["Detalle_Viajes_Dia"].fillna("").str.contains("Rutas", na=False)].copy()
+                if cd_r1_sel != "Todos":
+                    j_cerc_sub = j_cerc_sub[j_cerc_sub["Operacion"].astype(int).astype(str) == str(cd_r1_sel)].copy()
+                if tv_r1_sel != "Todos":
+                    j_cerc_sub = j_cerc_sub[j_cerc_sub["Tipo_Vehiculo"].fillna("Sin dato").astype(str) == tv_r1_sel].copy()
+
+                if not j_cerc_sub.empty:
+                    j_cerc_sub["Tipo_Rot"] = np.where(j_cerc_sub["Viajes_Plan_Dia"] >= 2, "Rotación 2+", "Rotación 1")
+                    j_cerc_sub["_dt_sal_cd"] = pd.to_datetime(j_cerc_sub["Salida_CD_1er_Viaje"], errors="coerce")
+                    j_cerc_sub["_dt_fin_j"] = pd.to_datetime(j_cerc_sub["Fin_Jornada"], errors="coerce")
+                    j_cerc_sub["_hr_sal_cd"] = j_cerc_sub["_dt_sal_cd"].dt.hour + j_cerc_sub["_dt_sal_cd"].dt.minute / 60.0
+                    j_cerc_sub["_hr_fin_j"] = j_cerc_sub["_dt_fin_j"].dt.hour + j_cerc_sub["_dt_fin_j"].dt.minute / 60.0
+
+                    # Clasificación automática de causa raíz para jornadas de Rotación 1
+                    cond_causas_r1 = [
+                        j_cerc_sub["Viajes_Plan_Dia"] >= 2,
+                        (j_cerc_sub["Tiendas_Dia"] >= 3) | (j_cerc_sub["KMS_Dia"] > 80.0),
+                        j_cerc_sub["Duracion_Jornada_hs"] >= 6.5,
+                        j_cerc_sub["_hr_sal_cd"] >= 10.0,
+                        (j_cerc_sub["_hr_fin_j"] <= 14.5) & (j_cerc_sub["Duracion_Jornada_hs"] <= 6.0),
+                    ]
+                    choices_causas_r1 = [
+                        "Rotación 2+ (OK)",
+                        "1. Ruta larga / 3+ tiendas",
+                        "2. Demora en CD o Tiendas (>=6,5 hs)",
+                        "3. Salida tardía del CD (>=10:00 hs)",
+                        "4. Sub-utilizado con margen (libre <=14:30 hs)",
+                    ]
+                    j_cerc_sub["Causa_Rot1"] = np.select(cond_causas_r1, choices_causas_r1, default="5. Cierre vespertino sin 2ª vuelta")
+
+                    tot_c_sub = int(len(j_cerc_sub))
+                    r1_df = j_cerc_sub[j_cerc_sub["Tipo_Rot"] == "Rotación 1"].copy()
+                    r2_df = j_cerc_sub[j_cerc_sub["Tipo_Rot"] == "Rotación 2+"].copy()
+                    n_r1 = int(len(r1_df))
+                    n_r2 = int(len(r2_df))
+                    pct_r1 = (n_r1 / tot_c_sub * 100) if tot_c_sub > 0 else 0.0
+
+                    med_sal_hr = float(r1_df["_hr_sal_cd"].median()) if not r1_df.empty else np.nan
+                    sal_hhmm = f"{int(med_sal_hr):02d}:{int(round((med_sal_hr % 1) * 60)) % 60:02d} hs" if pd.notna(med_sal_hr) else "S/D"
+
+                    med_fin_hr = float(r1_df["_hr_fin_j"].median()) if not r1_df.empty else np.nan
+                    fin_hhmm = f"{int(med_fin_hr):02d}:{int(round((med_fin_hr % 1) * 60)) % 60:02d} hs" if pd.notna(med_fin_hr) else "S/D"
+
+                    n_oportunidad = int((r1_df["Causa_Rot1"] == "4. Sub-utilizado con margen (libre <=14:30 hs)").sum())
+                    pct_oport = (n_oportunidad / n_r1 * 100) if n_r1 > 0 else 0.0
+
+                    rk_k1, rk_k2, rk_k3, rk_k4 = st.columns(4)
+                    with rk_k1:
+                        st.markdown(
+                            _kpi_card_html(
+                                "Jornadas Rotación 1 (Cercana)",
+                                f"{_fmt_int(n_r1)} ({_fmt_pct(pct_r1)})",
+                                f"Rotación 2+: {_fmt_int(n_r2)} ({_fmt_pct(100 - pct_r1)})",
+                                "#dc2626" if pct_r1 > 60 else "#d97706",
+                                f"Sobre <b>{_fmt_int(tot_c_sub)}</b> jornadas Cercanas evaluadas",
+                            ),
+                            unsafe_allow_html=True,
+                        )
+                    with rk_k2:
+                        st.markdown(
+                            _kpi_card_html(
+                                "Hora Salida CD (Rot. 1 P50)",
+                                sal_hhmm,
+                                f"Mediana estadía CD: {float(r1_df['J_CD_hs'].median() * 60) if not r1_df.empty else 0:.0f} min",
+                                "#1d4ed8",
+                                "Salida del depósito hacia la 1ª tienda",
+                            ),
+                            unsafe_allow_html=True,
+                        )
+                    with rk_k3:
+                        st.markdown(
+                            _kpi_card_html(
+                                "Hora Libre en Tienda (Rot. 1 P50)",
+                                fin_hhmm,
+                                f"Mediana duración jornada: {float(r1_df['Duracion_Jornada_hs'].median()) if not r1_df.empty else 0:.1f} hs",
+                                "#0f172a",
+                                "Salida de la última tienda del día",
+                            ),
+                            unsafe_allow_html=True,
+                        )
+                    with rk_k4:
+                        st.markdown(
+                            _kpi_card_html(
+                                "Oportunidad Recuperable (Rot. 1)",
+                                f"{_fmt_int(n_oportunidad)} ({_fmt_pct(pct_oport)})",
+                                "Libres <= 14:30 hs y jornada <= 6,0 hs",
+                                "#16a34a",
+                                "Con margen horario real para 2ª vuelta",
+                            ),
+                            unsafe_allow_html=True,
+                        )
+
+                    # 3A. Gráfico Día por Día (Rotación 1 vs. Rotación 2 en Cercanas) + Desglose de Causas
+                    g_r1_c1, g_r1_c2 = st.columns([1.45, 1.0])
+                    with g_r1_c1:
+                        gran_r1 = st.radio(
+                            "Evolución de Rotación 1 vs. Rotación 2 por:",
+                            options=["Día", "Semana"],
+                            index=0,
+                            horizontal=True,
+                            key="s6_r1_gran",
+                        )
+                        d_ev = j_cerc_sub.copy()
+                        if gran_r1 == "Día":
+                            sems_r1_disp = (
+                                d_ev[["Semana_Sort", "Semana_Label"]]
+                                .drop_duplicates()
+                                .sort_values("Semana_Sort")["Semana_Label"]
+                                .tolist()
+                            )
+                            def_sems_r1 = sems_r1_disp[-2:] if len(sems_r1_disp) >= 2 else sems_r1_disp
+                            sems_r1_sel = st.multiselect(
+                                "Semanas visibles en evolución diaria (por defecto últimas 2):",
+                                options=sems_r1_disp,
+                                default=def_sems_r1,
+                                key="s6_r1_sems",
+                            )
+                            if sems_r1_sel:
+                                d_ev = d_ev[d_ev["Semana_Label"].isin(sems_r1_sel)].copy()
+                            d_ev["_ps"] = d_ev["Fecha_Reparto"].dt.floor("D")
+                            d_ev["_pl"] = d_ev["_ps"].dt.dayofweek.map(dias_es) + " " + d_ev["_ps"].dt.strftime("%d/%m")
+                        else:
+                            d_ev["_ps"] = d_ev["Semana_Sort"]
+                            d_ev["_pl"] = d_ev["Semana_Label"]
+
+                        agg_r1_t = (
+                            d_ev.groupby(["_ps", "_pl"], as_index=False)
+                            .agg(
+                                R2=("Tipo_Rot", lambda s: int((s == "Rotación 2+").sum())),
+                                R1=("Tipo_Rot", lambda s: int((s == "Rotación 1").sum())),
+                                Tot=("Tipo_Rot", "count"),
+                            )
+                            .sort_values("_ps")
+                        )
+                        agg_r1_t["Pct_R2"] = np.where(agg_r1_t["Tot"] > 0, (agg_r1_t["R2"] / agg_r1_t["Tot"] * 100).round(1), 0.0)
+
+                        fig_r1_ev = make_subplots(specs=[[{"secondary_y": True}]])
+                        fig_r1_ev.add_trace(
+                            go.Bar(
+                                x=agg_r1_t["_pl"],
+                                y=agg_r1_t["R2"],
+                                name="Rotación 2+ (2 vueltas)",
+                                marker_color="#16a34a",
+                                text=agg_r1_t["R2"],
+                                textposition="inside",
+                            ),
+                            secondary_y=False,
+                        )
+                        fig_r1_ev.add_trace(
+                            go.Bar(
+                                x=agg_r1_t["_pl"],
+                                y=agg_r1_t["R1"],
+                                name="Rotación 1 (1 vuelta)",
+                                marker_color="#f59e0b",
+                                text=agg_r1_t["R1"],
+                                textposition="inside",
+                            ),
+                            secondary_y=False,
+                        )
+                        fig_r1_ev.add_trace(
+                            go.Scatter(
+                                x=agg_r1_t["_pl"],
+                                y=agg_r1_t["Pct_R2"],
+                                name="% Rotación 2",
+                                mode="lines+markers+text",
+                                text=[f"{p:.0f}%" for p in agg_r1_t["Pct_R2"]],
+                                textposition="top center",
+                                line=dict(color="#1d4ed8", width=2.5),
+                                marker=dict(size=7, color="#1d4ed8"),
+                            ),
+                            secondary_y=True,
+                        )
+                        fig_r1_ev.update_layout(
+                            barmode="stack",
+                            title="Evolución Diaria: Jornadas Rotación 2 vs. Rotación 1 (Cercanas)",
+                            height=380,
+                            margin=dict(l=15, r=15, t=45, b=20),
+                            xaxis=dict(tickangle=-35 if len(agg_r1_t) > 10 else 0),
+                            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, traceorder="normal"),
+                        )
+                        fig_r1_ev.update_yaxes(title_text="Cantidad de Jornadas", secondary_y=False)
+                        fig_r1_ev.update_yaxes(title_text="% Rotación 2", range=[0, 115], showgrid=False, secondary_y=True)
+                        st.plotly_chart(fig_r1_ev, use_container_width=True)
+
+                    with g_r1_c2:
+                        st.markdown("**Motivos Detectados en Rotación 1**")
+                        if not r1_df.empty:
+                            c_r1_agg = (
+                                r1_df.groupby("Causa_Rot1", as_index=False)
+                                .agg(
+                                    Jornadas=("Duracion_Jornada_hs", "count"),
+                                    Med_Hs=("Duracion_Jornada_hs", "median"),
+                                    Med_KMS=("KMS_Dia", "median"),
+                                )
+                                .sort_values("Jornadas", ascending=True)
+                            )
+                            c_r1_agg["Pct"] = (c_r1_agg["Jornadas"] / len(r1_df) * 100).round(1)
+                            fig_causas = go.Figure(
+                                data=go.Bar(
+                                    x=c_r1_agg["Jornadas"],
+                                    y=c_r1_agg["Causa_Rot1"],
+                                    orientation="h",
+                                    marker_color="#d97706",
+                                    text=[f"{j:,} ({p:.0f}%)" for j, p in zip(c_r1_agg["Jornadas"], c_r1_agg["Pct"])],
+                                    textposition="outside",
+                                )
+                            )
+                            max_c_r1 = float(c_r1_agg["Jornadas"].max()) if not c_r1_agg.empty else 10.0
+                            fig_causas.update_layout(
+                                height=380,
+                                margin=dict(l=10, r=55, t=30, b=20),
+                                xaxis=dict(title="Jornadas Rotación 1", range=[0, max_c_r1 * 1.28]),
+                                yaxis_title="",
+                            )
+                            st.plotly_chart(fig_causas, use_container_width=True)
+
+                    # 3B. Ranking de Internos con Mayor Rotación 1 en Cercanas
+                    st.markdown("#### Ranking de Internos en Cercanas (Rotación 1 vs. Rotación 2)")
+                    min_j_r1_rk = st.number_input(
+                        "Mínimo de jornadas Cercanas del interno:",
+                        min_value=1,
+                        max_value=100,
+                        value=3,
+                        step=1,
+                        key="s6_r1_min_j",
+                    )
+                    rk_r1_int = (
+                        j_cerc_sub.groupby(["Operacion", "Interno_Clean"], as_index=False)
+                        .agg(
+                            Dominio=("Dominio", lambda s: " / ".join(sorted(s.dropna().astype(str).unique()))),
+                            Tipo_Camion=("Tipo_Vehiculo", lambda s: s.value_counts().index[0]),
+                            Transportista=("Transportista", lambda s: s.value_counts().index[0]),
+                            Jornadas_Cerc=("Tipo_Rot", "count"),
+                            Rot_1=("Tipo_Rot", lambda s: int((s == "Rotación 1").sum())),
+                            Rot_2=("Tipo_Rot", lambda s: int((s == "Rotación 2+").sum())),
+                            Con_Margen_1430=("Causa_Rot1", lambda s: int((s == "4. Sub-utilizado con margen (libre <=14:30 hs)").sum())),
+                            Med_Salida_CD=("_hr_sal_cd", "median"),
+                            Med_Fin_Tienda=("_hr_fin_j", "median"),
+                            Med_Jornada_hs=("Duracion_Jornada_hs", "median"),
+                            Med_KMS_Dia=("KMS_Dia", "median"),
+                        )
+                    )
+                    rk_r1_int = rk_r1_int[rk_r1_int["Jornadas_Cerc"] >= int(min_j_r1_rk)].copy()
+                    if not rk_r1_int.empty:
+                        rk_r1_int["CD"] = rk_r1_int["Operacion"].astype(int).astype(str)
+                        rk_r1_int["% Rot. 1"] = (rk_r1_int["Rot_1"] / rk_r1_int["Jornadas_Cerc"] * 100).round(1)
+                        rk_r1_int["Hora Salida CD (P50)"] = rk_r1_int["Med_Salida_CD"].apply(
+                            lambda h: f"{int(h):02d}:{int(round((h % 1) * 60)) % 60:02d}" if pd.notna(h) else "S/D"
+                        )
+                        rk_r1_int["Hora Libre (P50)"] = rk_r1_int["Med_Fin_Tienda"].apply(
+                            lambda h: f"{int(h):02d}:{int(round((h % 1) * 60)) % 60:02d}" if pd.notna(h) else "S/D"
+                        )
+                        rk_r1_show = (
+                            rk_r1_int[
+                                [
+                                    "CD",
+                                    "Interno_Clean",
+                                    "Dominio",
+                                    "Tipo_Camion",
+                                    "Transportista",
+                                    "Jornadas_Cerc",
+                                    "Rot_1",
+                                    "Rot_2",
+                                    "% Rot. 1",
+                                    "Con_Margen_1430",
+                                    "Hora Salida CD (P50)",
+                                    "Hora Libre (P50)",
+                                    "Med_Jornada_hs",
+                                    "Med_KMS_Dia",
+                                ]
+                            ]
+                            .sort_values(["Rot_1", "% Rot. 1"], ascending=[False, False])
+                            .rename(
+                                columns={
+                                    "Interno_Clean": "Interno",
+                                    "Tipo_Camion": "Tipo Camión",
+                                    "Jornadas_Cerc": "Jorn. Cercana",
+                                    "Rot_1": "Rotación 1",
+                                    "Rot_2": "Rotación 2",
+                                    "Con_Margen_1430": "Libres <=14:30",
+                                    "Med_Jornada_hs": "Med. Jornada (hs)",
+                                    "Med_KMS_Dia": "Med. KMS",
+                                }
+                            )
+                        )
+                        st.dataframe(
+                            rk_r1_show,
+                            use_container_width=True,
+                            hide_index=True,
+                            column_config={
+                                "% Rot. 1": st.column_config.ProgressColumn("% Rot. 1", format="%.1f%%", min_value=0, max_value=100),
+                            },
+                        )
+
+                    # 3C. Bitácora de Casos Puntuales de Rotación 1 ("¿Qué hizo ese camión ese día?")
+                    with st.expander("🔍 Bitácora de Casos Puntuales — ¿Qué hizo cada camión en su jornada de Rotación 1?", expanded=True):
+                        b_c1, b_c2, b_c3 = st.columns([1.0, 1.2, 1.0])
+                        internos_r1_opts = ["Todos"] + sorted(
+                            r1_df["Interno_Clean"].dropna().unique().tolist(),
+                            key=lambda x: (0, int(x)) if x.isdigit() else (1, x),
+                        )
+                        causas_r1_opts = ["Todas"] + sorted(r1_df["Causa_Rot1"].dropna().unique().tolist())
+                        with b_c1:
+                            int_bit_sel = st.selectbox("Filtrar por Interno:", options=internos_r1_opts, index=0, key="s6_bit_int")
+                        with b_c2:
+                            causa_bit_sel = st.selectbox("Filtrar por Motivo:", options=causas_r1_opts, index=0, key="s6_bit_causa")
+                        with b_c3:
+                            fecha_bit_opts = ["Todas"] + [
+                                pd.Timestamp(d).strftime("%d/%m/%Y")
+                                for d in sorted(r1_df["Fecha_Reparto"].dropna().unique(), reverse=True)
+                            ]
+                            fecha_bit_sel = st.selectbox("Filtrar por Fecha:", options=fecha_bit_opts, index=0, key="s6_bit_fecha")
+
+                        bit_df = r1_df.copy()
+                        if int_bit_sel != "Todos":
+                            bit_df = bit_df[bit_df["Interno_Clean"] == int_bit_sel].copy()
+                        if causa_bit_sel != "Todas":
+                            bit_df = bit_df[bit_df["Causa_Rot1"] == causa_bit_sel].copy()
+                        if fecha_bit_sel != "Todas":
+                            bit_df = bit_df[bit_df["Fecha_Reparto"].dt.strftime("%d/%m/%Y") == fecha_bit_sel].copy()
+
+                        if not bit_df.empty:
+                            bit_df = bit_df.sort_values(["Fecha_Reparto", "Operacion", "Interno_Clean"], ascending=[False, True, True]).copy()
+                            bit_df["CD"] = bit_df["Operacion"].astype(int).astype(str)
+                            bit_df["Fecha"] = bit_df["Fecha_Reparto"].dt.strftime("%d/%m/%Y")
+                            bit_df["Inicio CD"] = pd.to_datetime(bit_df["Inicio_Jornada"], errors="coerce").dt.strftime("%H:%M").fillna("")
+                            bit_df["Salida CD"] = pd.to_datetime(bit_df["Salida_CD_1er_Viaje"], errors="coerce").dt.strftime("%H:%M").fillna("")
+                            bit_df["Fin Últ. Tienda"] = pd.to_datetime(bit_df["Fin_Jornada"], errors="coerce").dt.strftime("%H:%M").fillna("")
+
+                            bit_view = bit_df[
+                                [
+                                    "Fecha",
+                                    "CD",
+                                    "Interno_Clean",
+                                    "Dominio",
+                                    "Tipo_Vehiculo",
+                                    "Refs_Viajes_Dia",
+                                    "Detalle_Viajes_Dia",
+                                    "Tiendas_Dia",
+                                    "KMS_Dia",
+                                    "Inicio CD",
+                                    "Salida CD",
+                                    "Fin Últ. Tienda",
+                                    "J_CD_hs",
+                                    "J_Ruta_hs",
+                                    "J_Tiendas_hs",
+                                    "Duracion_Jornada_hs",
+                                    "Causa_Rot1",
+                                ]
+                            ].rename(
+                                columns={
+                                    "Interno_Clean": "Interno",
+                                    "Tipo_Vehiculo": "Camión",
+                                    "Refs_Viajes_Dia": "Viaje (Ref)",
+                                    "Detalle_Viajes_Dia": "Esquema",
+                                    "Tiendas_Dia": "Tiendas",
+                                    "KMS_Dia": "KMS",
+                                    "J_CD_hs": "CD (hs)",
+                                    "J_Ruta_hs": "Viaje (hs)",
+                                    "J_Tiendas_hs": "Tiendas (hs)",
+                                    "Duracion_Jornada_hs": "Total (hs)",
+                                    "Causa_Rot1": "Motivo Detectado",
+                                }
+                            )
+                            st.caption(f"Mostrando **{len(bit_view):,}** jornadas de Rotación 1.")
+                            st.dataframe(bit_view, use_container_width=True, hide_index=True)
+
+                            if st.button("⚙️ Preparar Bitácora Rotación 1 en Excel (.xlsx)", key="prep_xl_r1_s6"):
+                                out_r1 = io.BytesIO()
+                                with pd.ExcelWriter(out_r1, engine="openpyxl") as writer:
+                                    rk_r1_show.to_excel(writer, sheet_name="1_Ranking_Internos_Rot1", index=False)
+                                    bit_view.to_excel(writer, sheet_name="2_Detalle_Casos_Rot1", index=False)
+                                    for ws in writer.sheets.values():
+                                        if ws.max_row >= 1 and ws.max_column >= 1:
+                                            ws.auto_filter.ref = ws.dimensions
+                                st.session_state["_xl_r1_s6_bytes"] = out_r1.getvalue()
+                            if st.session_state.get("_xl_r1_s6_bytes"):
+                                st.download_button(
+                                    label="📥 Descargar Auditoría de Rotación 1 en Excel (.xlsx)",
+                                    data=st.session_state["_xl_r1_s6_bytes"],
+                                    file_name="Auditoria_Rotacion_1_Cercanas.xlsx",
+                                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                    key="dl_xl_r1_s6",
+                                )
+                        else:
+                            st.info("No hay jornadas de Rotación 1 que coincidan con los filtros seleccionados.")
+            else:
+                st.info("No hay jornadas Cercanas limpias para el filtro seleccionado.")
+
+        st.divider()
+
         # =====================================================================
-        # BLOQUE 6: JORNADAS EXCLUIDAS (AUDITORÍA DE LIMPIEZA AUTOMÁTICA)
+        # BLOQUE 7: JORNADAS EXCLUIDAS (AUDITORÍA DE LIMPIEZA AUTOMÁTICA)
         # =====================================================================
         with st.expander(f"🔍 Ver Jornadas Excluidas ({len(jornadas_excl_s6):,}) — Auditoría de Limpieza", expanded=False):
             st.caption(
