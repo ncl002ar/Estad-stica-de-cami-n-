@@ -523,7 +523,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 93):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 94):
     # 1. Lectura de archivos Excel
     df_a_raw = _read_excel_cached_parquet(amrepa_bytes, sheet_name=0, cache_tag="amrepa")
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -1377,7 +1377,7 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
     _sial_ok_s5 = (
         trips_pre_s5["SIAL_Estadia_min"].notna()
         & (trips_pre_s5["SIAL_Estadia_min"] >= 15.0)
-        & (trips_pre_s5["SIAL_Estadia_min"] <= 360.0)
+        & (trips_pre_s5["SIAL_Estadia_min"] <= 480.0)
         & trips_pre_s5["SIAL_dt_ini"].notna()
         & trips_pre_s5["SIAL_dt_fin"].notna()
         & (
@@ -3010,7 +3010,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v93")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v94")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -8984,7 +8984,7 @@ with tab6:
         }
 
         # Limpieza estadística fija (sin parámetros manuales ajustables)
-        _MIN_CD_J6, _MAX_CD_J6 = 15, 360
+        _MIN_CD_J6, _MAX_CD_J6 = 15, 480
         _MIN_DUR_V6, _MAX_DUR_V6 = 0.5, 16.0
         _MIN_DUR_J6, _MAX_DUR_J6 = 1.0, 18.0
         _CD_STD_FIXED_6 = ((501, 75.0), (503, 82.0), (504, 101.0), (508, 110.0), (509, 65.0), (514, 111.0))
