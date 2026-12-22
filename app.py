@@ -523,7 +523,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 89):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 90):
     # 1. Lectura de archivos Excel
     df_a_raw = _read_excel_cached_parquet(amrepa_bytes, sheet_name=0, cache_tag="amrepa")
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -3010,7 +3010,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v89")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v90")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -10266,6 +10266,71 @@ with tab6:
                     use_container_width=True,
                     hide_index=True,
                 )
+
+                # Drill-down completo: todos los eventos (CD, Tiendas, Retorno) de la jornada excluida seleccionada
+                st.markdown("##### 🔎 Detalle completo del viaje / jornada excluida (CD + Tiendas + Entradas/Salidas + Estadías)")
+                _j_sel_opts = [
+                    f"{r.Fecha} | CD {r.CD} | Int. {r.Interno} ({r.Dominio}) — {r.Refs_Viajes_Dia}"
+                    for r in _jx.head(300).itertuples(index=False)
+                ]
+                _j_sel_lbl = st.selectbox(
+                    "Elegí una jornada excluida para ver todas sus paradas, horarios y estadías:",
+                    options=_j_sel_opts,
+                    index=0,
+                    key="s6_ex_drill_sel",
+                )
+                if _j_sel_lbl:
+                    _sel_idx = _j_sel_opts.index(_j_sel_lbl)
+                    _sel_row = _jx.iloc[_sel_idx]
+                    _sel_refs = [x.strip() for x in str(_sel_row["Refs_Viajes_Dia"]).split("|") if x.strip()]
+                    _det_raw = data["audit_raw_u"]
+                    _det_ex = _det_raw[_det_raw["Ref_Clean"].isin(_sel_refs)].copy()
+                    if not _det_ex.empty:
+                        _sial_ex = data.get("sial_lut", pd.DataFrame())
+                        if not _sial_ex.empty:
+                            _det_ex = _det_ex.merge(
+                                _sial_ex[["Ref_Clean", "SIAL_dt_ini", "SIAL_dt_fin", "SIAL_Estadia_min"]],
+                                on="Ref_Clean",
+                                how="left",
+                            )
+                        else:
+                            _det_ex["SIAL_dt_ini"] = pd.NaT
+                            _det_ex["SIAL_dt_fin"] = pd.NaT
+                            _det_ex["SIAL_Estadia_min"] = np.nan
+
+                        _is_cd_ex = (_det_ex["Tipo de Zona"] == "CD - Carga") & (_det_ex.get("cd_seq", pd.Series(0, index=_det_ex.index)) == 1)
+                        _is_ret_ex = (_det_ex["Tipo de Zona"] == "CD - Carga") & (_det_ex.get("cd_seq", pd.Series(0, index=_det_ex.index)) > 1)
+                        _use_sial_ex = _is_cd_ex & _det_ex["SIAL_dt_ini"].notna() & _det_ex["SIAL_dt_fin"].notna()
+
+                        _det_ex["_dt_ini_e"] = pd.to_datetime(np.where(_use_sial_ex, _det_ex["SIAL_dt_ini"], _det_ex["dt_ini_real"]), errors="coerce")
+                        _det_ex["_dt_fin_e"] = pd.to_datetime(np.where(_use_sial_ex, _det_ex["SIAL_dt_fin"], _det_ex["dt_fin_real"]), errors="coerce")
+                        _det_ex["_est_e"] = np.where(_use_sial_ex, _det_ex["SIAL_Estadia_min"], _det_ex["Tiempo de Estadia"])
+                        _det_ex["_fte_e"] = np.where(_use_sial_ex, "SIAL", "UNIGIS")
+
+                        _det_ex["_ord_e"] = np.where(_is_cd_ex, 0, np.where(_is_ret_ex, 2, 1))
+                        _det_ex = _det_ex.sort_values(["Ref_Clean", "_ord_e", "_dt_ini_e"], na_position="last")
+
+                        _det_ex["Lleg."] = _det_ex["_dt_ini_e"].dt.strftime("%d/%m %H:%M").fillna("None")
+                        _det_ex["Sal."] = _det_ex["_dt_fin_e"].dt.strftime("%d/%m %H:%M").fillna("None")
+                        _det_ex["Est.(m)"] = pd.to_numeric(_det_ex["_est_e"], errors="coerce").round(0).map(lambda v: f"{int(v)}" if pd.notna(v) else "None")
+                        _det_ex["Viaje(m)"] = pd.to_numeric(_det_ex["Tiempo en Viaje"], errors="coerce").round(0).map(lambda v: f"{int(v)}" if pd.notna(v) else "-")
+                        _det_ex["Kms"] = pd.to_numeric(_det_ex["KMS Parada_num"], errors="coerce").round(1).map(lambda v: f"{v:.1f}" if pd.notna(v) else "-")
+                        _det_ex["Zona"] = np.where(
+                            _is_cd_ex,
+                            "CD " + _det_ex["Operacion"].astype("Int64").astype(str),
+                            np.where(_is_ret_ex, "Retorno CD", "Tienda " + _det_ex["Tienda_Cod"].fillna("").astype(str)),
+                        )
+                        _det_ex["Obs."] = _det_ex["Observacion"].fillna("-").astype(str)
+
+                        st.dataframe(
+                            _det_ex[[
+                                "Ref_Clean", "Zona", "Lleg.", "Sal.", "Est.(m)", "Viaje(m)", "Kms", "_fte_e", "Obs."
+                            ]].rename(columns={"Ref_Clean": "Ref.", "_fte_e": "Fte."}),
+                            use_container_width=True,
+                            hide_index=True,
+                        )
+                    else:
+                        st.info("No se encontraron registros en la base para los viajes seleccionados.")
             else:
                 st.info("No hay jornadas excluidas para los filtros activos.")
 
