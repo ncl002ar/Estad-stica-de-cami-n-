@@ -486,7 +486,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 83):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 82):
     # 1. Lectura de archivos Excel
     df_a_raw = pd.read_excel(io.BytesIO(amrepa_bytes), sheet_name=0)
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -2971,7 +2971,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v83")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v82")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -5979,15 +5979,26 @@ with tab3:
                     piv_frj_tda = pd.concat([piv_frj_tda, _tot_hr_tda.to_frame("TOTAL").T])
 
                     z_mat = piv_frj_med.values if frj_met_lbl.startswith("Mediana") else piv_frj_cnt.values
-                    x_hrs = [f"{int(h):02d}h" for h in piv_frj_med.columns]
+                    x_hrs = [
+                        f"{int(h):02d}h<br>{int(_tot_hr_cnt.loc[h])}v/{int(_tot_hr_tda.loc[h])}t"
+                        for h in piv_frj_med.columns
+                    ]
                     txt_mat_list = []
                     for r_idx in piv_frj_med.index:
                         row_t = []
                         for c_idx in piv_frj_med.columns:
                             mv = piv_frj_med.loc[r_idx, c_idx]
                             cv = int(piv_frj_cnt.loc[r_idx, c_idx])
+                            tv_u = int(piv_frj_tda.loc[r_idx, c_idx])
                             if pd.notna(mv) and cv > 0:
-                                row_t.append(f"{int(mv)}m<br>({cv})" if frj_met_lbl.startswith("Mediana") else f"{cv}")
+                                if r_idx == "TOTAL":
+                                    row_t.append(
+                                        f"{int(mv)}m<br>{cv}v/{tv_u}t"
+                                        if frj_met_lbl.startswith("Mediana")
+                                        else f"{cv}v<br>{tv_u}t"
+                                    )
+                                else:
+                                    row_t.append(f"{int(mv)}m<br>({cv})" if frj_met_lbl.startswith("Mediana") else f"{cv}")
                             else:
                                 row_t.append("")
                         txt_mat_list.append(row_t)
@@ -6023,7 +6034,7 @@ with tab3:
                     fig_frj.update_layout(
                         height=max(320, len(piv_frj_med.index) * 34 + 90),
                         margin=dict(l=20, r=20, t=30, b=20),
-                        xaxis_title="Hora de Entrada a Zona",
+                        xaxis_title="Hora de Entrada a Zona (v = visitas · t = tiendas únicas)",
                         yaxis_title="",
                     )
                     st.plotly_chart(fig_frj, use_container_width=True)
@@ -9181,13 +9192,9 @@ with tab6:
             _cds_b2 = sorted(jornadas_clean_s6["Operacion"].dropna().astype(int).astype(str).unique().tolist())
             _meses_b2 = sorted(jornadas_clean_s6["Mes_Label"].dropna().astype(str).unique().tolist())
 
-            jf0, jf_cat, jf_tv, jf1, jf2, jf3 = st.columns([0.95, 0.72, 0.88, 0.72, 0.82, 0.82])
+            jf0, jf1, jf2, jf3 = st.columns([0.9, 0.9, 0.9, 0.9])
             with jf0:
                 _j6_grp = st.selectbox("Agrupar por:", ["Operación (CD)", "Rotación (Vueltas)", "Semana (N° Sem)", "Evolución Diaria", "Evolución Mensual"], index=0, key="s6_j_grp")
-            with jf_cat:
-                _j6_cat = st.selectbox("Categoría:", options=["Todas", "Cercana", "Lejana"], index=0, key="s6_j_cat")
-            with jf_tv:
-                _j6_tv = st.selectbox("Tipo de Viaje:", options=["Todos", "1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas"], index=0, key="s6_j_tv")
             with jf1:
                 _j6_cd = st.multiselect("CD(s):", options=_cds_b2, default=[], placeholder="Todos", key="s6_j_cd")
             with jf2:
@@ -9206,11 +9213,6 @@ with tab6:
                 _j_modo = st.radio("Barras en:", options=["Cantidad", "% del total"], index=0, horizontal=True, key="s6_j_modo")
 
             _df_j6 = jornadas_clean_s6.copy()
-            if _j6_cat != "Todas":
-                _df_j6 = _df_j6[_df_j6["Categoria_Jornada"] == _j6_cat]
-            if _j6_tv != "Todos":
-                _tv_prefix = {"1 tienda": "1T", "2 tiendas": "2T", "3 tiendas": "3T", "Rutas +3 tiendas": "Rutas+3"}[_j6_tv]
-                _df_j6 = _df_j6[_df_j6["Detalle_Viajes_Dia"].fillna("").str.contains(_tv_prefix, regex=False)]
             if _j6_cd:
                 _df_j6 = _df_j6[_df_j6["Operacion"].astype(int).astype(str).isin(set(_j6_cd))]
             if _j6_rot:
@@ -9311,7 +9313,7 @@ with tab6:
                 _bx_sub_lbl = st.selectbox(
                     "Sub-corte:",
                     ["Rotación (Vueltas)", "Categoría (Cercana vs. Lejana)", "Sin sub-corte"],
-                    index=2,
+                    index=0,
                     key="s6_bx_sub_sel",
                 )
             with bx_c2:
@@ -9380,10 +9382,7 @@ with tab6:
                 fig_comp_b3.add_trace(go.Bar(x=_comp_tbl["_x_comp"], y=_comp_tbl["J_CD_hs"].round(2), name="Med. Estadía CD (hs)", marker_color="#64748b", text=[f"{v:.1f}h" for v in _comp_tbl["J_CD_hs"]], textposition="inside"))
                 fig_comp_b3.add_trace(go.Bar(x=_comp_tbl["_x_comp"], y=_comp_tbl["J_Ruta_hs"].round(2), name="Med. Tiempo en Viaje (hs)", marker_color="#2563eb", text=[f"{v:.1f}h" for v in _comp_tbl["J_Ruta_hs"]], textposition="inside"))
                 fig_comp_b3.add_trace(go.Bar(x=_comp_tbl["_x_comp"], y=_comp_tbl["J_Tiendas_hs"].round(2), name="Med. Estadía Tiendas (hs)", marker_color="#16a34a", text=[f"{v:.1f}h" for v in _comp_tbl["J_Tiendas_hs"]], textposition="inside"))
-                _ev_half = (_comp_tbl["J_Entre_Vueltas_hs"] * 0.6).round(2)
-                _ret_half = (_comp_tbl["J_Entre_Vueltas_hs"] * 0.4).round(2)
-                fig_comp_b3.add_trace(go.Bar(x=_comp_tbl["_x_comp"], y=_ev_half, name="Med. Entre Vueltas (hs)", marker_color="#f59e0b", text=[f"{v:.1f}h" if v >= 0.35 else "" for v in _ev_half], textposition="inside"))
-                fig_comp_b3.add_trace(go.Bar(x=_comp_tbl["_x_comp"], y=_ret_half, name="Med. Retorno (hs)", marker_color="#a855f7", text=[f"{v:.1f}h" if v >= 0.35 else "" for v in _ret_half], textposition="inside"))
+                fig_comp_b3.add_trace(go.Bar(x=_comp_tbl["_x_comp"], y=_comp_tbl["J_Entre_Vueltas_hs"].round(2), name="Med. Entre Vueltas / Retorno (hs)", marker_color="#f59e0b", text=[f"{v:.1f}h" if v >= 0.4 else "" for v in _comp_tbl["J_Entre_Vueltas_hs"]], textposition="inside"))
                 fig_comp_b3.update_layout(
                     barmode="stack",
                     title=dict(text="Composición Mediana de la Jornada (hs)", y=0.96, yanchor="top"),
@@ -9645,11 +9644,13 @@ with tab6:
                 _df_tr3 = _df_tr3.merge(_v_span[["Ref_Clean", "D.V."]], on="Ref_Clean", how="left")
 
                 st.dataframe(
-                    _df_tr3.head(800)[[
-                        "_f_str", "_int_str", "Dominio", "Ref_Clean", "_rot_dia", "Tipo_Viaje", "Zona", "Localidad",
+                    _df_tr3.assign(
+                        _tv_c=_df_tr3["Tipo_Viaje"].replace({"1 tienda": "1T", "2 tiendas": "2T", "3 tiendas": "3T", "Rutas +3 tiendas": "R+3"})
+                    ).head(800)[[
+                        "_f_str", "_int_str", "Dominio", "Ref_Clean", "_rot_dia", "_tv_c", "Zona", "Localidad",
                         "Lleg.", "I.Desc", "F.Desc", "Sal.", "Est.(m)", "Viaje(m)",
                         "Kms", "Vel.", "D.V.", "D.J.", "_fuente_show"
-                    ]].rename(columns={"_f_str": "Fecha", "_int_str": "Int.", "Dominio": "Dom.", "Ref_Clean": "Ref.", "_rot_dia": "Rot.", "Tipo_Viaje": "Tipo de Viaje", "_fuente_show": "Fte."}),
+                    ]].rename(columns={"_f_str": "Fecha", "_int_str": "Int.", "Dominio": "Dom.", "Ref_Clean": "Ref.", "_rot_dia": "Rot.", "_tv_c": "T.V.", "_fuente_show": "Fte."}),
                     use_container_width=True,
                     hide_index=True,
                     column_config={
@@ -9658,7 +9659,7 @@ with tab6:
                         "Dom.": st.column_config.TextColumn("Dom.", width=66),
                         "Ref.": st.column_config.TextColumn("Ref.", width=82),
                         "Rot.": st.column_config.NumberColumn("Rot.", format="%d", width=34),
-                        "Tipo de Viaje": st.column_config.TextColumn("Tipo de Viaje", width=92),
+                        "T.V.": st.column_config.TextColumn("T.V.", width=38),
                         "Zona": st.column_config.TextColumn("Zona", width=62),
                         "Localidad": st.column_config.TextColumn("Localidad", width=95),
                         "Lleg.": st.column_config.TextColumn("Lleg.", width=46),
@@ -9849,7 +9850,7 @@ with tab6:
                             go.Bar(
                                 x=agg_r1_t["_pl"],
                                 y=agg_r1_t["R2"],
-                                name="2 Vueltas",
+                                name="Rotación 2+ (2 vueltas)",
                                 marker_color="#16a34a",
                                 text=agg_r1_t["R2"],
                                 textposition="inside",
@@ -9860,7 +9861,7 @@ with tab6:
                             go.Bar(
                                 x=agg_r1_t["_pl"],
                                 y=agg_r1_t["R1"],
-                                name="1 Vuelta",
+                                name="Rotación 1 (1 vuelta)",
                                 marker_color="#f59e0b",
                                 text=agg_r1_t["R1"],
                                 textposition="inside",
@@ -9882,7 +9883,7 @@ with tab6:
                         )
                         fig_r1_ev.update_layout(
                             barmode="stack",
-                            title=dict(text="Evolución Diaria: 2 Vueltas vs. 1 Vuelta", y=0.97, yanchor="top"),
+                            title="Evolución Diaria: Jornadas Rotación 2 vs. Rotación 1 (Cercanas)",
                             height=380,
                             margin=dict(l=15, r=15, t=45, b=20),
                             xaxis=dict(tickangle=-35 if len(agg_r1_t) > 10 else 0),
