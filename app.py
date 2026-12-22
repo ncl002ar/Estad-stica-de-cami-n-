@@ -523,7 +523,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 96):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 97):
     # 1. Lectura de archivos Excel
     df_a_raw = _read_excel_cached_parquet(amrepa_bytes, sheet_name=0, cache_tag="amrepa")
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -3019,7 +3019,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v96")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v97")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -8997,7 +8997,7 @@ with tab6:
         # Limpieza estadística fija (sin parámetros manuales ajustables)
         _MIN_CD_J6, _MAX_CD_J6 = 15, 480
         _MIN_DUR_V6, _MAX_DUR_V6 = 0.5, 24.0
-        _MIN_DUR_J6, _MAX_DUR_J6 = 1.0, 18.0
+        _MIN_DUR_J6, _MAX_DUR_J6 = 1.0, 24.0
         _CD_STD_FIXED_6 = ((501, 75.0), (503, 82.0), (504, 101.0), (508, 110.0), (509, 65.0), (514, 111.0))
 
         # Filtros superiores rápidos: Categoría, Tipo de Viaje (multiselect) y Operación/CD (multiselect)
@@ -10276,15 +10276,33 @@ with tab6:
                 )
 
                 # Construir tabla estilo "Trazabilidad Completa de la Jornada por Interno" para TODAS las jornadas excluidas filtradas
+                # Mapa por viaje individual (Ref_Clean) para no culpar a un viaje OK por el otro viaje de la misma jornada
+                _trip_mot_by_ref = {}
+                _trip_ok_by_ref = {}
+                if not trips_eval_s6.empty:
+                    for _rt in trips_eval_s6.itertuples(index=False):
+                        _rk = str(getattr(_rt, "Ref_Clean", "")).strip()
+                        if not _rk:
+                            continue
+                        _is_ok_t = bool(getattr(_rt, "Viaje_OK_Real", False))
+                        _trip_ok_by_ref[_rk] = _is_ok_t
+                        _trip_mot_by_ref[_rk] = str(getattr(_rt, "Motivo_Exclusion_Viaje", "") or "")
+
                 _all_refs_ex = []
                 _ref_to_mot = {}
                 _ref_to_dj = {}
                 for _r_j in _jx_base.itertuples(index=False):
                     _refs_j = [x.strip() for x in str(_r_j.Refs_Viajes_Dia).split("|") if x.strip()]
+                    _j_mot = str(_r_j.Motivo_Exclusion_Jornada)
+                    _is_dur_j = "Duración de jornada" in _j_mot
                     for _rf in _refs_j:
                         _all_refs_ex.append(_rf)
-                        _ref_to_mot[_rf] = _r_j.Motivo_Exclusion_Jornada
                         _ref_to_dj[_rf] = _r_j.Duracion_Jornada_hs
+                        if len(_refs_j) > 1 and (not _is_dur_j) and _trip_ok_by_ref.get(_rf, False):
+                            _ref_to_mot[_rf] = "Afectado por otro viaje de la jornada"
+                        else:
+                            _tm = _trip_mot_by_ref.get(_rf, "")
+                            _ref_to_mot[_rf] = _tm if (_tm and _tm != "OK") else _j_mot
                 _all_refs_ex = list(dict.fromkeys(_all_refs_ex))
 
                 _det_ex = data["audit_raw_u"][data["audit_raw_u"]["Ref_Clean"].isin(_all_refs_ex)].copy()
@@ -10421,6 +10439,8 @@ with tab6:
                             styles[row.index.get_loc("D.J.")] = red_style
                         if "Solapamiento" in mot_s:
                             styles[row.index.get_loc("Motivo")] = red_style
+                        if "Afectado por otro viaje" in mot_s:
+                            styles[row.index.get_loc("Motivo")] = "background-color: #fef3c7; color: #92400e; font-weight: 600;"
                         return styles
 
                     st.dataframe(
