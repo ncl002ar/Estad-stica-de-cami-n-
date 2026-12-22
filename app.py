@@ -523,7 +523,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 85):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 86):
     # 1. Lectura de archivos Excel
     df_a_raw = _read_excel_cached_parquet(amrepa_bytes, sheet_name=0, cache_tag="amrepa")
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -3023,7 +3023,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v85")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v86")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -9565,10 +9565,31 @@ with tab6:
             _t6_src_u["_int_str"] = _t6_src_u["Interno"].fillna("S/D").astype(str).str.strip()
             _t6_src_u["_rot_dia"] = _t6_src_u.groupby(["_f_str", "_cd_str", "_int_str"])["Id Viaje"].transform("nunique")
 
-            # Calcular Duración de Jornada por (Fecha, CD, Interno) para poder filtrar por Rango de Jornada
+            # Cruzar SIAL ANTES de calcular la duración de la jornada (D.J.) para que tome la entrada real al CD (SIAL)
+            _sial_t6_pre = data.get("sial_lut", pd.DataFrame())
+            if not _sial_t6_pre.empty and "Ref_Clean" in _t6_src_u.columns:
+                _t6_src_u = _t6_src_u.merge(
+                    _sial_t6_pre[["Ref_Clean", "SIAL_dt_ini", "SIAL_dt_fin", "SIAL_Estadia_min"]],
+                    on="Ref_Clean",
+                    how="left",
+                )
+            else:
+                _t6_src_u["SIAL_dt_ini"] = pd.NaT
+                _t6_src_u["SIAL_dt_fin"] = pd.NaT
+                _t6_src_u["SIAL_Estadia_min"] = np.nan
+
+            _is_cd_orig_pre = (_t6_src_u["Tipo de Zona"] == "CD - Carga") & (_t6_src_u.get("cd_seq", pd.Series(0, index=_t6_src_u.index)) == 1)
+            _is_ret_pre = (_t6_src_u["Tipo de Zona"] == "CD - Carga") & (_t6_src_u.get("cd_seq", pd.Series(0, index=_t6_src_u.index)) > 1)
+            _use_sial_pre = _is_cd_orig_pre & _t6_src_u["SIAL_dt_ini"].notna() & _t6_src_u["SIAL_dt_fin"].notna()
+            _t6_src_u["_dt_ini_calc"] = pd.to_datetime(np.where(_use_sial_pre, _t6_src_u["SIAL_dt_ini"], _t6_src_u["dt_ini_real"]), errors="coerce")
+            _t6_src_u["_dt_fin_calc"] = pd.to_datetime(np.where(_use_sial_pre, _t6_src_u["SIAL_dt_fin"], _t6_src_u["dt_fin_real"]), errors="coerce")
+            # Para el fin de jornada priorizar salida de la última tienda (excluir fila de retorno si existe)
+            _t6_src_u["_dt_fin_tda"] = pd.to_datetime(np.where(~_is_ret_pre, _t6_src_u["_dt_fin_calc"], pd.NaT), errors="coerce")
+
+            # Calcular Duración de Jornada por (Fecha, CD, Interno) desde entrada CD primer viaje hasta salida última tienda
             _j_span = _t6_src_u.groupby(["_f_str", "_cd_str", "_int_str"], as_index=False).agg(
-                _j_ini=("dt_ini_real", "min"),
-                _j_fin=("dt_fin_real", "max"),
+                _j_ini=("_dt_ini_calc", "min"),
+                _j_fin=("_dt_fin_tda", "max"),
             )
             _j_span["_j_hs"] = ((_j_span["_j_fin"] - _j_span["_j_ini"]).dt.total_seconds() / 3600.0).clip(lower=0.0, upper=24.0)
             _j_span["_j_rng"] = np.select(
@@ -9625,13 +9646,7 @@ with tab6:
 
             _df_tr3 = _df_tr3.copy()
             if not _df_tr3.empty:
-                _sial_t6 = data.get("sial_lut", pd.DataFrame())
-                if not _sial_t6.empty:
-                    _df_tr3 = _df_tr3.merge(_sial_t6[["Ref_Clean", "SIAL_dt_ini", "SIAL_dt_fin", "SIAL_Estadia_min"]], on="Ref_Clean", how="left")
-                else:
-                    _df_tr3["SIAL_dt_ini"] = pd.NaT
-                    _df_tr3["SIAL_dt_fin"] = pd.NaT
-                    _df_tr3["SIAL_Estadia_min"] = np.nan
+                # SIAL ya fue cruzado arriba antes de calcular _j_span (evita merge duplicado)
 
                 _is_cd_orig_t6 = (_df_tr3["Tipo de Zona"] == "CD - Carga") & (_df_tr3.get("cd_seq", pd.Series(0, index=_df_tr3.index)) == 1)
                 _is_ret_t6 = (_df_tr3["Tipo de Zona"] == "CD - Carga") & (_df_tr3.get("cd_seq", pd.Series(0, index=_df_tr3.index)) > 1)
