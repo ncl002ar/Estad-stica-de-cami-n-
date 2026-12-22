@@ -523,7 +523,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 95):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 96):
     # 1. Lectura de archivos Excel
     df_a_raw = _read_excel_cached_parquet(amrepa_bytes, sheet_name=0, cache_tag="amrepa")
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -3019,7 +3019,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v95")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v96")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -7966,8 +7966,10 @@ def _get_s5_s6_evaluated_datasets(
                 else:
                     _min_e = getattr(_row, "Min_Estadia_Tienda", np.nan)
                     _max_e = getattr(_row, "Max_Estadia_Tienda", np.nan)
+                    _tv_m = str(getattr(_row, "Tipo_Viaje", ""))
+                    _lim_min = 15.0 if _tv_m == "1 tienda" else (10.0 if _tv_m == "2 tiendas" else (7.0 if _tv_m == "3 tiendas" else 5.0))
                     _lim_max = 600.0 if getattr(_row, "Categoria", "") == "Lejana" else 480.0
-                    if pd.isna(_min_e) or _min_e < 5.0 or (pd.notna(_max_e) and _max_e > _lim_max):
+                    if pd.isna(_min_e) or _min_e < _lim_min or (pd.notna(_max_e) and _max_e > _lim_max):
                         _reasons.append("Estadía tienda fuera de rango")
                 _kms_t = getattr(_row, "KMS_Total", np.nan)
                 if pd.isna(_kms_t) or _kms_t <= 0 or _kms_t > 1500:
@@ -8994,30 +8996,39 @@ with tab6:
 
         # Limpieza estadística fija (sin parámetros manuales ajustables)
         _MIN_CD_J6, _MAX_CD_J6 = 15, 480
-        _MIN_DUR_V6, _MAX_DUR_V6 = 0.5, 16.0
+        _MIN_DUR_V6, _MAX_DUR_V6 = 0.5, 24.0
         _MIN_DUR_J6, _MAX_DUR_J6 = 1.0, 18.0
         _CD_STD_FIXED_6 = ((501, 75.0), (503, 82.0), (504, 101.0), (508, 110.0), (509, 65.0), (514, 111.0))
 
-        # Filtros superiores rápidos de Categoría y Tipo de Viaje
-        t6_f0, t6_f1, t6_f2 = st.columns([1.05, 1.85, 1.4])
+        # Filtros superiores rápidos: Categoría, Tipo de Viaje (multiselect) y Operación/CD (multiselect)
+        t6_f0, t6_f1, t6_f2 = st.columns([0.95, 1.35, 1.15])
         with t6_f0:
             cat_j6_top = st.radio("Categoría:", options=["Todas", "Cercana", "Lejana"], index=0, horizontal=True, key="s6_cat_top_new")
         with t6_f1:
-            tv_j6_top = st.radio(
+            tv_j6_ms = st.multiselect(
                 "Tipo de Viaje:",
-                options=["Todos", "1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas"],
-                index=0,
-                horizontal=True,
-                key="s6_tv_top_new",
+                options=["1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas"],
+                default=[],
+                placeholder="Todos los tipos",
+                key="s6_tv_top_ms",
             )
         with t6_f2:
-            st.caption("*Tip: podés filtrar **Mes / Semana / Fecha / CD** en cada bloque abajo o desde el menú lateral.*")
+            _cd_opts_t6 = sorted(trips_pre_filt["Operacion"].dropna().astype(int).astype(str).unique().tolist()) if not trips_pre_filt.empty else []
+            cd_j6_ms = st.multiselect(
+                "Operación (CD):",
+                options=_cd_opts_t6,
+                default=[],
+                placeholder="Todos los CDs",
+                key="s6_cd_top_ms",
+            )
 
         trips_pre_s6 = trips_pre_filt
         if cat_j6_top != "Todas":
             trips_pre_s6 = trips_pre_s6[trips_pre_s6["Categoria"].fillna("Sin dato").astype(str) == cat_j6_top].copy()
-        if tv_j6_top != "Todos":
-            trips_pre_s6 = trips_pre_s6[trips_pre_s6["Tipo_Viaje"].fillna("Sin dato").astype(str) == tv_j6_top].copy()
+        if tv_j6_ms:
+            trips_pre_s6 = trips_pre_s6[trips_pre_s6["Tipo_Viaje"].fillna("Sin dato").astype(str).isin(set(tv_j6_ms))].copy()
+        if cd_j6_ms:
+            trips_pre_s6 = trips_pre_s6[trips_pre_s6["Operacion"].astype(int).astype(str).isin(set(cd_j6_ms))].copy()
 
         # Evaluar únicamente datos reales (SIAL prioritario + UNIGIS respaldo)
         trips_eval_s6, viajes_ok_s6, jornadas_all_s6, jornadas_clean_s6, jornadas_excl_s6, _, _ = _get_s5_s6_evaluated_datasets(
