@@ -523,7 +523,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 94):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 95):
     # 1. Lectura de archivos Excel
     df_a_raw = _read_excel_cached_parquet(amrepa_bytes, sheet_name=0, cache_tag="amrepa")
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -2743,10 +2743,19 @@ def _eval_viajes_jornadas_s5_cached(
         (trips_eval_s5["Fin_Ultima_Tienda"] - trips_eval_s5["dt_ini_cd_Ajust"]).dt.total_seconds() / 3600.0
     ).round(2)
 
+    min_st_trip_lim = np.select(
+        [
+            trips_eval_s5["Tipo_Viaje"] == "1 tienda",
+            trips_eval_s5["Tipo_Viaje"] == "2 tiendas",
+            trips_eval_s5["Tipo_Viaje"] == "3 tiendas",
+        ],
+        [15.0, 10.0, 7.0],
+        default=5.0,
+    )
     max_st_trip_lim = np.where(trips_eval_s5["Categoria"] == "Lejana", 600.0, 480.0)
     cond_tiendas_y_kms_ok = (
         trips_eval_s5["Todas_Tiendas_OK"]
-        & (trips_eval_s5["Min_Estadia_Tienda"].fillna(0) >= 5.0)
+        & (trips_eval_s5["Min_Estadia_Tienda"].fillna(0) >= min_st_trip_lim)
         & (trips_eval_s5["Max_Estadia_Tienda"].fillna(9999) <= max_st_trip_lim)
         & (~trips_eval_s5["Tiene_Solape"].fillna(True))
         & (trips_eval_s5["KMS_Total"].fillna(0) > 0)
@@ -3010,7 +3019,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v94")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v95")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -8989,18 +8998,26 @@ with tab6:
         _MIN_DUR_J6, _MAX_DUR_J6 = 1.0, 18.0
         _CD_STD_FIXED_6 = ((501, 75.0), (503, 82.0), (504, 101.0), (508, 110.0), (509, 65.0), (514, 111.0))
 
-        # Filtro superior rápido de Categoría
-        t6_f0, t6_f1 = st.columns([1.2, 2.8])
+        # Filtros superiores rápidos de Categoría y Tipo de Viaje
+        t6_f0, t6_f1, t6_f2 = st.columns([1.05, 1.85, 1.4])
         with t6_f0:
             cat_j6_top = st.radio("Categoría:", options=["Todas", "Cercana", "Lejana"], index=0, horizontal=True, key="s6_cat_top_new")
         with t6_f1:
+            tv_j6_top = st.radio(
+                "Tipo de Viaje:",
+                options=["Todos", "1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas"],
+                index=0,
+                horizontal=True,
+                key="s6_tv_top_new",
+            )
+        with t6_f2:
             st.caption("*Tip: podés filtrar **Mes / Semana / Fecha / CD** en cada bloque abajo o desde el menú lateral.*")
 
-        trips_pre_s6 = (
-            trips_pre_filt[trips_pre_filt["Categoria"].fillna("Sin dato").astype(str) == cat_j6_top].copy()
-            if cat_j6_top != "Todas"
-            else trips_pre_filt
-        )
+        trips_pre_s6 = trips_pre_filt
+        if cat_j6_top != "Todas":
+            trips_pre_s6 = trips_pre_s6[trips_pre_s6["Categoria"].fillna("Sin dato").astype(str) == cat_j6_top].copy()
+        if tv_j6_top != "Todos":
+            trips_pre_s6 = trips_pre_s6[trips_pre_s6["Tipo_Viaje"].fillna("Sin dato").astype(str) == tv_j6_top].copy()
 
         # Evaluar únicamente datos reales (SIAL prioritario + UNIGIS respaldo)
         trips_eval_s6, viajes_ok_s6, jornadas_all_s6, jornadas_clean_s6, jornadas_excl_s6, _, _ = _get_s5_s6_evaluated_datasets(
@@ -10333,20 +10350,70 @@ with tab6:
                     _det_ex["D.J."] = _det_ex["Ref_Clean"].map(_ref_to_dj).map(lambda v: f"{v:.1f}h" if pd.notna(v) else "None")
                     _det_ex["Motivo"] = _det_ex["Ref_Clean"].map(_ref_to_mot).fillna("-")
 
-                    st.caption(f"Mostrando **{len(_det_ex):,}** filas (**{len(_jx_base):,}** jornadas excluidas) en formato **Trazabilidad Completa** con columna **`Motivo`**.")
+                    st.caption(
+                        f"Mostrando **{len(_det_ex):,}** filas (**{len(_jx_base):,}** jornadas excluidas). "
+                        "🟦 **Bandas celeste/blanco** agrupan las filas de cada viaje (`Ref.`) y las **celdas en rojo** marcan el dato puntual que disparó la exclusión."
+                    )
+                    _df_ex_show = _det_ex.head(2000)[[
+                        "_f_str", "_int_str", "Dominio", "Ref_Clean", "_rot_e", "Tipo de Viaje",
+                        "Zona", "Localidad", "Lleg.", "I.Desc", "F.Desc", "Sal.",
+                        "Est.(m)", "Viaje(m)", "Kms", "Vel.", "D.V.", "D.J.", "_fte_e", "Motivo"
+                    ]].rename(columns={
+                        "_f_str": "Fecha",
+                        "_int_str": "Int.",
+                        "Dominio": "Dom.",
+                        "Ref_Clean": "Ref.",
+                        "_rot_e": "Rot.",
+                        "_fte_e": "Fte.",
+                    }).reset_index(drop=True)
+
+                    _refs_unique_ex = _df_ex_show["Ref."].drop_duplicates().tolist()
+                    _ref_color_idx = {r: (idx % 2) for idx, r in enumerate(_refs_unique_ex)}
+                    _min_by_tv = {"1 tienda": 15.0, "2 tiendas": 10.0, "3 tiendas": 7.0}
+
+                    def _style_excl_rows(row):
+                        bg_trip = "#e8f4fd" if _ref_color_idx.get(row["Ref."], 0) == 1 else "#ffffff"
+                        styles = [f"background-color: {bg_trip}; color: #0f172a;"] * len(row)
+                        red_style = "background-color: #fee2e2; color: #991b1b; font-weight: 700;"
+                        zona_s = str(row["Zona"])
+                        is_cd = zona_s.startswith("CD ")
+                        is_ret = zona_s.startswith("Ret.")
+                        mot_s = str(row["Motivo"])
+                        est_s = str(row["Est.(m)"])
+                        # Marcar en rojo Est.(m) fuera de rango o faltante en CD/Tienda
+                        if not is_ret:
+                            if est_s in ("None", "", "nan"):
+                                if is_cd and "Sin dato CD" in mot_s:
+                                    styles[row.index.get_loc("Lleg.")] = red_style
+                                    styles[row.index.get_loc("Sal.")] = red_style
+                                    styles[row.index.get_loc("Est.(m)")] = red_style
+                                elif (not is_cd) and ("sin GPS" in mot_s):
+                                    styles[row.index.get_loc("Lleg.")] = red_style
+                                    styles[row.index.get_loc("Sal.")] = red_style
+                                    styles[row.index.get_loc("Est.(m)")] = red_style
+                            else:
+                                try:
+                                    est_v = float(est_s)
+                                    if is_cd and (est_v < float(_MIN_CD_J6) or est_v > float(_MAX_CD_J6)):
+                                        styles[row.index.get_loc("Est.(m)")] = red_style
+                                    elif not is_cd:
+                                        _tv_r = str(row["Tipo de Viaje"])
+                                        _min_t = _min_by_tv.get(_tv_r, 5.0)
+                                        if est_v < _min_t or est_v > 600.0:
+                                            styles[row.index.get_loc("Est.(m)")] = red_style
+                                except Exception:
+                                    pass
+                        # Marcar D.V. o D.J. si están fuera de rango
+                        if "Duración viaje" in mot_s:
+                            styles[row.index.get_loc("D.V.")] = red_style
+                        if "Duración jornada" in mot_s:
+                            styles[row.index.get_loc("D.J.")] = red_style
+                        if "Solapamiento" in mot_s:
+                            styles[row.index.get_loc("Motivo")] = red_style
+                        return styles
+
                     st.dataframe(
-                        _det_ex.head(2000)[[
-                            "_f_str", "_int_str", "Dominio", "Ref_Clean", "_rot_e", "Tipo de Viaje",
-                            "Zona", "Localidad", "Lleg.", "I.Desc", "F.Desc", "Sal.",
-                            "Est.(m)", "Viaje(m)", "Kms", "Vel.", "D.V.", "D.J.", "_fte_e", "Motivo"
-                        ]].rename(columns={
-                            "_f_str": "Fecha",
-                            "_int_str": "Int.",
-                            "Dominio": "Dom.",
-                            "Ref_Clean": "Ref.",
-                            "_rot_e": "Rot.",
-                            "_fte_e": "Fte.",
-                        }),
+                        _df_ex_show.style.apply(_style_excl_rows, axis=1),
                         use_container_width=True,
                         hide_index=True,
                     )
