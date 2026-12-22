@@ -523,7 +523,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 92):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 93):
     # 1. Lectura de archivos Excel
     df_a_raw = _read_excel_cached_parquet(amrepa_bytes, sheet_name=0, cache_tag="amrepa")
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -1377,7 +1377,7 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
     _sial_ok_s5 = (
         trips_pre_s5["SIAL_Estadia_min"].notna()
         & (trips_pre_s5["SIAL_Estadia_min"] >= 15.0)
-        & (trips_pre_s5["SIAL_Estadia_min"] <= 240.0)
+        & (trips_pre_s5["SIAL_Estadia_min"] <= 360.0)
         & trips_pre_s5["SIAL_dt_ini"].notna()
         & trips_pre_s5["SIAL_dt_fin"].notna()
         & (
@@ -2743,7 +2743,7 @@ def _eval_viajes_jornadas_s5_cached(
         (trips_eval_s5["Fin_Ultima_Tienda"] - trips_eval_s5["dt_ini_cd_Ajust"]).dt.total_seconds() / 3600.0
     ).round(2)
 
-    max_st_trip_lim = np.where(trips_eval_s5["Categoria"] == "Lejana", 360.0, 240.0)
+    max_st_trip_lim = np.where(trips_eval_s5["Categoria"] == "Lejana", 600.0, 480.0)
     cond_tiendas_y_kms_ok = (
         trips_eval_s5["Todas_Tiendas_OK"]
         & (trips_eval_s5["Min_Estadia_Tienda"].fillna(0) >= 5.0)
@@ -3010,7 +3010,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v92")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v93")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -7957,16 +7957,17 @@ def _get_s5_s6_evaluated_datasets(
                 else:
                     _min_e = getattr(_row, "Min_Estadia_Tienda", np.nan)
                     _max_e = getattr(_row, "Max_Estadia_Tienda", np.nan)
-                    _lim_max = 360.0 if getattr(_row, "Categoria", "") == "Lejana" else 240.0
+                    _lim_max = 600.0 if getattr(_row, "Categoria", "") == "Lejana" else 480.0
                     if pd.isna(_min_e) or _min_e < 5.0 or (pd.notna(_max_e) and _max_e > _lim_max):
                         _reasons.append("Estadía tienda fuera de rango")
                 _kms_t = getattr(_row, "KMS_Total", np.nan)
                 if pd.isna(_kms_t) or _kms_t <= 0 or _kms_t > 1500:
                     _reasons.append("Sin KMS / KMS inválido")
                 _dur_v = getattr(_row, "Duracion_Viaje_hs", np.nan)
-                if pd.isna(_dur_v) or _dur_v < float(min_dur_v) or _dur_v > float(max_dur_v):
+                if pd.notna(_dur_v) and (_dur_v < float(min_dur_v) or _dur_v > float(max_dur_v)):
                     _reasons.append("Duración viaje fuera de rango")
-                _mot_list.append(" + ".join(_reasons) if _reasons else "Anomalía no clasificada")
+                # Motivo principal único (sin concatenar "+") para facilitar el análisis
+                _mot_list.append(_reasons[0] if _reasons else "Anomalía no clasificada")
             _te_bad["_mot_viaje"] = _mot_list
             _mot_day_df = (
                 _te_bad.groupby(["Operacion", "Fecha_Reparto", "Dominio_Clean"], as_index=False)["_mot_viaje"]
@@ -8983,7 +8984,7 @@ with tab6:
         }
 
         # Limpieza estadística fija (sin parámetros manuales ajustables)
-        _MIN_CD_J6, _MAX_CD_J6 = 15, 240
+        _MIN_CD_J6, _MAX_CD_J6 = 15, 360
         _MIN_DUR_V6, _MAX_DUR_V6 = 0.5, 16.0
         _MIN_DUR_J6, _MAX_DUR_J6 = 1.0, 18.0
         _CD_STD_FIXED_6 = ((501, 75.0), (503, 82.0), (504, 101.0), (508, 110.0), (509, 65.0), (514, 111.0))
@@ -10291,7 +10292,7 @@ with tab6:
                     _det_ex["Tipo de Viaje"] = _det_ex["Id Viaje"].map(_tv_map_ex).fillna("Sin dato")
 
                     _det_ex["_ord_e"] = np.where(_is_cd_ex, 0, np.where(_is_ret_ex, 2, 1))
-                    _det_ex = _det_ex.sort_values(["_f_str", "_int_str", "Ref_Clean", "_ord_e", "_dt_ini_e"], na_position="last").reset_index(drop=True)
+                    _det_ex = _det_ex.sort_values(["_int_str", "_f_str", "Ref_Clean", "_ord_e", "_dt_ini_e"], na_position="last").reset_index(drop=True)
                     # RECALCULAR máscaras después del sort/reset_index para evitar desfasaje de filas
                     _is_cd_ex = (_det_ex["Tipo de Zona"] == "CD - Carga") & (_det_ex.get("cd_seq", pd.Series(0, index=_det_ex.index)) == 1)
                     _is_ret_ex = (_det_ex["Tipo de Zona"] == "CD - Carga") & (_det_ex.get("cd_seq", pd.Series(0, index=_det_ex.index)) > 1)
