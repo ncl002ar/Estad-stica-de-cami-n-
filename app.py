@@ -523,7 +523,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 87):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 88):
     # 1. Lectura de archivos Excel
     df_a_raw = _read_excel_cached_parquet(amrepa_bytes, sheet_name=0, cache_tag="amrepa")
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -3010,7 +3010,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v87")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v88")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -7939,10 +7939,51 @@ def _get_s5_s6_evaluated_datasets(
             .clip(lower=0.0)
             .round(2)
         )
+        # Calcular motivo exacto por cada viaje no válido
+        _te_bad = trips_eval[~trips_eval["Viaje_OK_Activo"]].copy()
+        if not _te_bad.empty:
+            _mot_list = []
+            for _row in _te_bad.itertuples(index=False):
+                _reasons = []
+                if not getattr(_row, "CD_Real_OK_Flag", False):
+                    if not getattr(_row, "CD_Origen_OK", False):
+                        _reasons.append("Sin dato CD")
+                    else:
+                        _reasons.append("Estadía CD fuera de rango")
+                if not getattr(_row, "Todas_Tiendas_OK", False):
+                    _reasons.append("Tienda(s) sin GPS")
+                elif getattr(_row, "Tiene_Solape", False):
+                    _reasons.append("Solapamiento horario")
+                else:
+                    _min_e = getattr(_row, "Min_Estadia_Tienda", np.nan)
+                    _max_e = getattr(_row, "Max_Estadia_Tienda", np.nan)
+                    _lim_max = 360.0 if getattr(_row, "Categoria", "") == "Lejana" else 240.0
+                    if pd.isna(_min_e) or _min_e < 5.0 or (pd.notna(_max_e) and _max_e > _lim_max):
+                        _reasons.append("Estadía tienda fuera de rango")
+                _kms_t = getattr(_row, "KMS_Total", np.nan)
+                if pd.isna(_kms_t) or _kms_t <= 0 or _kms_t > 1500:
+                    _reasons.append("Sin KMS / KMS inválido")
+                _dur_v = getattr(_row, "Duracion_Viaje_hs", np.nan)
+                if pd.isna(_dur_v) or _dur_v < float(min_dur_v) or _dur_v > float(max_dur_v):
+                    _reasons.append("Duración viaje fuera de rango")
+                _mot_list.append(" + ".join(_reasons) if _reasons else "Anomalía no clasificada")
+            _te_bad["_mot_viaje"] = _mot_list
+            _mot_day_df = (
+                _te_bad.groupby(["Operacion", "Fecha_Reparto", "Dominio_Clean"], as_index=False)["_mot_viaje"]
+                .agg(lambda s: " | ".join(sorted(set(s))))
+                .rename(columns={"_mot_viaje": "_mot_det"})
+            )
+        else:
+            _mot_day_df = pd.DataFrame(columns=["Operacion", "Fecha_Reparto", "Dominio_Clean", "_mot_det"])
+
         jornadas_excl = jornadas_all[~jornadas_all["Jornada_Limpia"]].copy()
+        if not _mot_day_df.empty and not jornadas_excl.empty:
+            jornadas_excl = jornadas_excl.merge(_mot_day_df, on=["Operacion", "Fecha_Reparto", "Dominio_Clean"], how="left")
+        else:
+            jornadas_excl["_mot_det"] = np.nan
         jornadas_excl["Motivo_Exclusion_Jornada"] = np.where(
             ~jornadas_excl["Todos_Viajes_OK"],
-            "Al menos 1 viaje del día excluido por falta de datos/anomalía",
+            jornadas_excl["_mot_det"].fillna("Falta de datos / anomalía en viaje"),
             "Duración de jornada fuera de rango físico",
         )
         jornadas_clean["Vueltas_Label"] = np.select(
@@ -10162,6 +10203,15 @@ with tab6:
                 f"duración de viaje **`{_MIN_DUR_V6}–{_MAX_DUR_V6} hs`**, duración de jornada **`{_MIN_DUR_J6}–{_MAX_DUR_J6} hs`**."
             )
             if not jornadas_excl_s6.empty:
+                _mot_counts = jornadas_excl_s6["Motivo_Exclusion_Jornada"].value_counts().reset_index()
+                _mot_counts.columns = ["Motivo exacto de exclusión", "Jornadas"]
+                _mot_counts["%"] = (_mot_counts["Jornadas"] / len(jornadas_excl_s6) * 100).round(1)
+                st.dataframe(
+                    _mot_counts,
+                    use_container_width=True,
+                    hide_index=True,
+                    column_config={"%": st.column_config.NumberColumn("%", format="%.1f%%")},
+                )
                 _jx = jornadas_excl_s6.copy()
                 _jx["Fecha"] = _jx["Fecha_Reparto"].dt.strftime("%d/%m/%Y").fillna("")
                 _jx["CD"] = _jx["Operacion"].astype(int).astype(str)
