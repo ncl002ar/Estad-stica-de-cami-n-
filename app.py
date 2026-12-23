@@ -523,7 +523,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 110):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 111):
     # 1. Lectura de archivos Excel
     df_a_raw = _read_excel_cached_parquet(amrepa_bytes, sheet_name=0, cache_tag="amrepa")
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -2725,9 +2725,11 @@ def _eval_viajes_jornadas_s5_cached(
         trips_eval_s5["Estadia_CD_Std_min"], unit="m"
     )
 
-    trips_eval_s5["Duracion_Viaje_Real_hs"] = (
-        (trips_eval_s5["Fin_Ultima_Tienda"] - trips_eval_s5["dt_ini_cd"]).dt.total_seconds() / 3600.0
-    ).round(2)
+    trips_eval_s5["Duracion_Viaje_Real_hs"] = np.where(
+        trips_eval_s5["Todas_Tiendas_OK"].fillna(False),
+        ((trips_eval_s5["Fin_Ultima_Tienda"] - trips_eval_s5["dt_ini_cd"]).dt.total_seconds() / 3600.0).round(2),
+        np.nan,
+    )
 
     trips_eval_s5["CD_Imputado"] = ~cd_real_ok
     trips_eval_s5["dt_ini_cd_Ajust"] = pd.to_datetime(
@@ -2739,9 +2741,11 @@ def _eval_viajes_jornadas_s5_cached(
         trips_eval_s5["Estadia_CD_Origen"],
         trips_eval_s5["Estadia_CD_Std_min"],
     )
-    trips_eval_s5["Duracion_Viaje_Ajust_hs"] = (
-        (trips_eval_s5["Fin_Ultima_Tienda"] - trips_eval_s5["dt_ini_cd_Ajust"]).dt.total_seconds() / 3600.0
-    ).round(2)
+    trips_eval_s5["Duracion_Viaje_Ajust_hs"] = np.where(
+        trips_eval_s5["Todas_Tiendas_OK"].fillna(False),
+        ((trips_eval_s5["Fin_Ultima_Tienda"] - trips_eval_s5["dt_ini_cd_Ajust"]).dt.total_seconds() / 3600.0).round(2),
+        np.nan,
+    )
 
     min_st_trip_lim = np.select(
         [
@@ -3027,7 +3031,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v110")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v111")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -9671,15 +9675,24 @@ with tab6:
             # Para el fin de jornada priorizar salida de la última tienda (excluir fila de retorno si existe)
             _t6_src_u["_dt_fin_tda"] = pd.to_datetime(np.where(~_is_ret_pre, _t6_src_u["_dt_fin_calc"], pd.NaT), errors="coerce")
 
-            # Calcular Duración de Jornada por (Fecha, CD, Interno) desde entrada CD primer viaje hasta salida última tienda
+            # Calcular Duración de Jornada solo si TODAS las paradas (CD Origen + todas las tiendas) tienen timestamp completo
+            _t6_src_u["_stop_req"] = ~_is_ret_pre
+            _t6_src_u["_stop_ok"] = _t6_src_u["_stop_req"] & _t6_src_u["_dt_ini_calc"].notna() & _t6_src_u["_dt_fin_calc"].notna()
             _j_span = _t6_src_u.groupby(["_f_str", "_cd_str", "_int_str"], as_index=False).agg(
                 _j_ini=("_dt_ini_calc", "min"),
                 _j_fin=("_dt_fin_tda", "max"),
+                _j_req=("_stop_req", "sum"),
+                _j_ok=("_stop_ok", "sum"),
             )
-            _j_span["_j_hs"] = ((_j_span["_j_fin"] - _j_span["_j_ini"]).dt.total_seconds() / 3600.0).clip(lower=0.0, upper=24.0)
+            _j_comp = (_j_span["_j_req"] > 0) & (_j_span["_j_req"] == _j_span["_j_ok"])
+            _j_span["_j_hs"] = np.where(
+                _j_comp,
+                ((_j_span["_j_fin"] - _j_span["_j_ini"]).dt.total_seconds() / 3600.0).clip(lower=0.0, upper=24.0),
+                np.nan,
+            )
             _j_span["_j_rng"] = np.select(
-                [_j_span["_j_hs"] < 6.0, _j_span["_j_hs"] < 9.0, _j_span["_j_hs"] < 12.0],
-                ["< 6h", "6–9h", "9–12h"],
+                [~_j_comp, _j_span["_j_hs"] < 6.0, _j_span["_j_hs"] < 9.0, _j_span["_j_hs"] < 12.0],
+                ["Incompleto (S/D)", "< 6h", "6–9h", "9–12h"],
                 default="> 12h",
             )
             _t6_src_u = _t6_src_u.merge(_j_span[["_f_str", "_cd_str", "_int_str", "_j_hs", "_j_rng"]], on=["_f_str", "_cd_str", "_int_str"], how="left")
@@ -9810,19 +9823,43 @@ with tab6:
                 _vl_fmt = pd.to_numeric(_df_tr3["Velocidad Real Calculada_num"], errors="coerce").round(1).map(lambda v: f"{v:.1f}" if pd.notna(v) else "None") if "Velocidad Real Calculada_num" in _df_tr3.columns else pd.Series("None", index=_df_tr3.index)
                 _df_tr3["Vel."] = np.where(_is_cd_orig_t6, "-", _vl_fmt)
 
-                _df_tr3["D.J."] = _df_tr3["_j_hs"].round(1).map(lambda v: f"{v:.1f}h" if pd.notna(v) else "None")
+                _df_tr3["D.J."] = _df_tr3["_j_hs"].round(1).map(lambda v: f"{v:.1f}h" if pd.notna(v) else "S/D")
 
-                # Duración por viaje
-                _v_span = _df_tr3.groupby("Ref_Clean", as_index=False).agg(_vi=("_dt_ini_show", "min"), _vf=("_dt_fin_show", "max"))
-                _v_span["D.V."] = ((_v_span["_vf"] - _v_span["_vi"]).dt.total_seconds() / 3600.0).clip(lower=0.0, upper=20.0).round(1).map(lambda v: f"{v:.1f}h" if pd.notna(v) else "None")
+                # Duración por viaje: solo si CD Origen y TODAS las tiendas del viaje tienen timestamps completos
+                _df_tr3["_v_req"] = ~_is_ret_t6
+                _df_tr3["_v_ok"] = _df_tr3["_v_req"] & _df_tr3["_dt_ini_show"].notna() & _df_tr3["_dt_fin_show"].notna()
+                _v_span = _df_tr3.groupby("Ref_Clean", as_index=False).agg(
+                    _vi=("_dt_ini_show", "min"),
+                    _vf=("_dt_fin_show", "max"),
+                    _vr=("_v_req", "sum"),
+                    _vo=("_v_ok", "sum"),
+                )
+                _v_comp = (_v_span["_vr"] > 0) & (_v_span["_vr"] == _v_span["_vo"])
+                _v_hs_raw = ((_v_span["_vf"] - _v_span["_vi"]).dt.total_seconds() / 3600.0).clip(lower=0.0, upper=20.0).round(1)
+                _v_span["D.V."] = [f"{v:.1f}h" if (ok and pd.notna(v)) else "S/D" for v, ok in zip(_v_hs_raw, _v_comp)]
                 _df_tr3 = _df_tr3.merge(_v_span[["Ref_Clean", "D.V."]], on="Ref_Clean", how="left")
 
-                st.dataframe(
-                    _df_tr3[[
+                _traz_view_t6 = _df_tr3[[
                         "_f_str", "_int_str", "Dominio", "Ref_Clean", "_rot_dia", "Tipo_Viaje", "Zona", "Localidad",
                         "Lleg.", "I.Desc", "F.Desc", "Sal.", "Est.(m)", "Viaje(m)",
                         "Kms", "Vel.", "D.V.", "D.J.", "_fuente_show"
-                    ]].rename(columns={"_f_str": "Fecha", "_int_str": "Int.", "Dominio": "Dom.", "Ref_Clean": "Ref.", "_rot_dia": "Rot.", "Tipo_Viaje": "Tipo de Viaje", "_fuente_show": "Fte."}),
+                    ]].rename(columns={"_f_str": "Fecha", "_int_str": "Int.", "Dominio": "Dom.", "Ref_Clean": "Ref.", "_rot_dia": "Rot.", "Tipo_Viaje": "Tipo de Viaje", "_fuente_show": "Fte."})
+
+                def _style_traz_ref(df_in_s):
+                    _styles = pd.DataFrame("", index=df_in_s.index, columns=df_in_s.columns)
+                    _prev_ref = None
+                    _use_tint = False
+                    for _i_row, _r_val in zip(df_in_s.index, df_in_s["Ref."].astype(str)):
+                        if _r_val != _prev_ref:
+                            if _prev_ref is not None:
+                                _use_tint = not _use_tint
+                            _prev_ref = _r_val
+                        if _use_tint:
+                            _styles.loc[_i_row, :] = "background-color: #e0f2fe;"
+                    return _styles
+
+                st.dataframe(
+                    _traz_view_t6.style.apply(_style_traz_ref, axis=None),
                     use_container_width=True,
                     hide_index=True,
                     column_config={
