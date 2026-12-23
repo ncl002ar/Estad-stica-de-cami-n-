@@ -523,7 +523,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 105):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 106):
     # 1. Lectura de archivos Excel
     df_a_raw = _read_excel_cached_parquet(amrepa_bytes, sheet_name=0, cache_tag="amrepa")
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -3027,7 +3027,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v105")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v106")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -9931,7 +9931,7 @@ with tab6:
                             _kpi_card_html(
                                 "Hora Entrada CD (Rot. 1 P50)",
                                 ini_hhmm,
-                                "Ingreso al depósito (1er viaje)",
+                                "Ingreso al depósito",
                                 "#0891b2",
                                 "Inicio real de la jornada",
                             ),
@@ -9948,14 +9948,15 @@ with tab6:
                             ),
                             unsafe_allow_html=True,
                         )
+                    _med_tda_r1_min = float(r1_df["J_Tiendas_hs"].median() * 60) if (not r1_df.empty and "J_Tiendas_hs" in r1_df.columns) else 0.0
                     with rk_k3:
                         st.markdown(
                             _kpi_card_html(
-                                "Hora Libre en Tienda (Rot. 1 P50)",
+                                "Salida de Última Tienda (Rot. 1 P50)",
                                 fin_hhmm,
-                                f"Mediana duración jornada: {float(r1_df['Duracion_Jornada_hs'].median()) if not r1_df.empty else 0:.1f} hs",
+                                f"Mediana estadía tiendas: {_med_tda_r1_min:.0f} min",
                                 "#0f172a",
-                                "Salida de la última tienda del día",
+                                f"Suma de estadías del viaje · Jornada P50: {float(r1_df['Duracion_Jornada_hs'].median()) if not r1_df.empty else 0:.1f} hs",
                             ),
                             unsafe_allow_html=True,
                         )
@@ -10071,14 +10072,90 @@ with tab6:
                                 )
                             )
                             max_c_r1 = float(c_r1_agg["Jornadas"].max()) if not c_r1_agg.empty else 10.0
+                            fig_causas.update_traces(cliponaxis=False)
                             fig_causas.update_layout(
                                 height=380,
-                                margin=dict(l=10, r=55, t=30, b=20),
-                                xaxis=dict(title="Jornadas Rotación 1", range=[0, max_c_r1 * 1.28]),
+                                margin=dict(l=10, r=95, t=30, b=20),
+                                xaxis=dict(title="Jornadas Rotación 1", range=[0, max_c_r1 * 1.48]),
                                 yaxis_title="",
                             )
                             st.plotly_chart(fig_causas, use_container_width=True)
 
+                    # 3C. Bitácora de Casos Puntuales de Rotación 1 ("¿Qué hizo ese camión ese día?")
+                    st.markdown("#### 🔍 Bitácora de Casos Puntuales — ¿Qué hizo cada camión en su jornada de Rotación 1?")
+                    with st.container():
+                        b_c1, b_c2, b_c3 = st.columns([1.0, 1.2, 1.0])
+                        internos_r1_opts = ["Todos"] + sorted(
+                            r1_df["Interno_Clean"].dropna().unique().tolist(),
+                            key=lambda x: (0, int(x)) if x.isdigit() else (1, x),
+                        )
+                        causas_r1_opts = ["Todas"] + sorted(r1_df["Causa_Rot1"].dropna().unique().tolist())
+                        with b_c1:
+                            int_bit_sel = st.selectbox("Filtrar por Interno:", options=internos_r1_opts, index=0, key="s6_bit_int")
+                        with b_c2:
+                            causa_bit_sel = st.selectbox("Filtrar por Motivo:", options=causas_r1_opts, index=0, key="s6_bit_causa")
+                        with b_c3:
+                            fecha_bit_opts = ["Todas"] + [
+                                pd.Timestamp(d).strftime("%d/%m/%Y")
+                                for d in sorted(r1_df["Fecha_Reparto"].dropna().unique(), reverse=True)
+                            ]
+                            fecha_bit_sel = st.selectbox("Filtrar por Fecha:", options=fecha_bit_opts, index=0, key="s6_bit_fecha")
+
+                        bit_df = r1_df.copy()
+                        if int_bit_sel != "Todos":
+                            bit_df = bit_df[bit_df["Interno_Clean"] == int_bit_sel].copy()
+                        if causa_bit_sel != "Todas":
+                            bit_df = bit_df[bit_df["Causa_Rot1"] == causa_bit_sel].copy()
+                        if fecha_bit_sel != "Todas":
+                            bit_df = bit_df[bit_df["Fecha_Reparto"].dt.strftime("%d/%m/%Y") == fecha_bit_sel].copy()
+
+                        if not bit_df.empty:
+                            bit_df = bit_df.sort_values(["Fecha_Reparto", "Operacion", "Interno_Clean"], ascending=[False, True, True]).copy()
+                            bit_df["CD"] = bit_df["Operacion"].astype(int).astype(str)
+                            bit_df["Fecha"] = bit_df["Fecha_Reparto"].dt.strftime("%d/%m/%Y")
+                            bit_df["Inicio CD"] = pd.to_datetime(bit_df["Inicio_Jornada"], errors="coerce").dt.strftime("%H:%M").fillna("")
+                            bit_df["Salida CD"] = pd.to_datetime(bit_df["Salida_CD_1er_Viaje"], errors="coerce").dt.strftime("%H:%M").fillna("")
+                            bit_df["Fin Últ. Tienda"] = pd.to_datetime(bit_df["Fin_Jornada"], errors="coerce").dt.strftime("%H:%M").fillna("")
+
+                            bit_view = bit_df[
+                                [
+                                    "Fecha",
+                                    "CD",
+                                    "Interno_Clean",
+                                    "Dominio",
+                                    "Tipo_Vehiculo",
+                                    "Refs_Viajes_Dia",
+                                    "Tiendas_Dia",
+                                    "KMS_Dia",
+                                    "Inicio CD",
+                                    "Salida CD",
+                                    "Fin Últ. Tienda",
+                                    "J_CD_hs",
+                                    "J_Ruta_hs",
+                                    "J_Tiendas_hs",
+                                    "Duracion_Jornada_hs",
+                                    "Causa_Rot1",
+                                ]
+                            ].rename(
+                                columns={
+                                    "Interno_Clean": "Interno",
+                                    "Tipo_Vehiculo": "Camión",
+                                    "Refs_Viajes_Dia": "Viaje (Ref)",
+                                                                        "Tiendas_Dia": "Cant. Tiendas",
+                                    "KMS_Dia": "KMS",
+                                    "J_CD_hs": "CD (hs)",
+                                    "J_Ruta_hs": "Viaje (hs)",
+                                    "J_Tiendas_hs": "Tiendas (hs)",
+                                    "Duracion_Jornada_hs": "Total (hs)",
+                                    "Causa_Rot1": "Motivo Detectado",
+                                }
+                            )
+                            st.caption(f"Mostrando **{len(bit_view):,}** jornadas de Rotación 1.")
+                            st.dataframe(bit_view, use_container_width=True, hide_index=True)
+
+                            # Exportación directa disponible desde el ícono de descarga de la tabla
+                        else:
+                            st.info("No hay jornadas de Rotación 1 que coincidan con los filtros seleccionados.")
                     # 3B. Ranking de Internos con Mayor Rotación 1 en Cercanas
                     st.markdown("#### Ranking de Internos en Cercanas (Rotación 1 vs. Rotación 2)")
                     min_j_r1_rk = st.number_input(
@@ -10157,83 +10234,6 @@ with tab6:
                             },
                         )
 
-                    # 3C. Bitácora de Casos Puntuales de Rotación 1 ("¿Qué hizo ese camión ese día?")
-                    st.markdown("#### 🔍 Bitácora de Casos Puntuales — ¿Qué hizo cada camión en su jornada de Rotación 1?")
-                    with st.container():
-                        b_c1, b_c2, b_c3 = st.columns([1.0, 1.2, 1.0])
-                        internos_r1_opts = ["Todos"] + sorted(
-                            r1_df["Interno_Clean"].dropna().unique().tolist(),
-                            key=lambda x: (0, int(x)) if x.isdigit() else (1, x),
-                        )
-                        causas_r1_opts = ["Todas"] + sorted(r1_df["Causa_Rot1"].dropna().unique().tolist())
-                        with b_c1:
-                            int_bit_sel = st.selectbox("Filtrar por Interno:", options=internos_r1_opts, index=0, key="s6_bit_int")
-                        with b_c2:
-                            causa_bit_sel = st.selectbox("Filtrar por Motivo:", options=causas_r1_opts, index=0, key="s6_bit_causa")
-                        with b_c3:
-                            fecha_bit_opts = ["Todas"] + [
-                                pd.Timestamp(d).strftime("%d/%m/%Y")
-                                for d in sorted(r1_df["Fecha_Reparto"].dropna().unique(), reverse=True)
-                            ]
-                            fecha_bit_sel = st.selectbox("Filtrar por Fecha:", options=fecha_bit_opts, index=0, key="s6_bit_fecha")
-
-                        bit_df = r1_df.copy()
-                        if int_bit_sel != "Todos":
-                            bit_df = bit_df[bit_df["Interno_Clean"] == int_bit_sel].copy()
-                        if causa_bit_sel != "Todas":
-                            bit_df = bit_df[bit_df["Causa_Rot1"] == causa_bit_sel].copy()
-                        if fecha_bit_sel != "Todas":
-                            bit_df = bit_df[bit_df["Fecha_Reparto"].dt.strftime("%d/%m/%Y") == fecha_bit_sel].copy()
-
-                        if not bit_df.empty:
-                            bit_df = bit_df.sort_values(["Fecha_Reparto", "Operacion", "Interno_Clean"], ascending=[False, True, True]).copy()
-                            bit_df["CD"] = bit_df["Operacion"].astype(int).astype(str)
-                            bit_df["Fecha"] = bit_df["Fecha_Reparto"].dt.strftime("%d/%m/%Y")
-                            bit_df["Inicio CD"] = pd.to_datetime(bit_df["Inicio_Jornada"], errors="coerce").dt.strftime("%H:%M").fillna("")
-                            bit_df["Salida CD"] = pd.to_datetime(bit_df["Salida_CD_1er_Viaje"], errors="coerce").dt.strftime("%H:%M").fillna("")
-                            bit_df["Fin Últ. Tienda"] = pd.to_datetime(bit_df["Fin_Jornada"], errors="coerce").dt.strftime("%H:%M").fillna("")
-
-                            bit_view = bit_df[
-                                [
-                                    "Fecha",
-                                    "CD",
-                                    "Interno_Clean",
-                                    "Dominio",
-                                    "Tipo_Vehiculo",
-                                    "Refs_Viajes_Dia",
-                                    "Detalle_Viajes_Dia",
-                                    "Tiendas_Dia",
-                                    "KMS_Dia",
-                                    "Inicio CD",
-                                    "Salida CD",
-                                    "Fin Últ. Tienda",
-                                    "J_CD_hs",
-                                    "J_Ruta_hs",
-                                    "J_Tiendas_hs",
-                                    "Duracion_Jornada_hs",
-                                    "Causa_Rot1",
-                                ]
-                            ].rename(
-                                columns={
-                                    "Interno_Clean": "Interno",
-                                    "Tipo_Vehiculo": "Camión",
-                                    "Refs_Viajes_Dia": "Viaje (Ref)",
-                                    "Detalle_Viajes_Dia": "Esquema",
-                                    "Tiendas_Dia": "Tiendas",
-                                    "KMS_Dia": "KMS",
-                                    "J_CD_hs": "CD (hs)",
-                                    "J_Ruta_hs": "Viaje (hs)",
-                                    "J_Tiendas_hs": "Tiendas (hs)",
-                                    "Duracion_Jornada_hs": "Total (hs)",
-                                    "Causa_Rot1": "Motivo Detectado",
-                                }
-                            )
-                            st.caption(f"Mostrando **{len(bit_view):,}** jornadas de Rotación 1.")
-                            st.dataframe(bit_view, use_container_width=True, hide_index=True)
-
-                            # Exportación directa disponible desde el ícono de descarga de la tabla
-                        else:
-                            st.info("No hay jornadas de Rotación 1 que coincidan con los filtros seleccionados.")
             else:
                 st.info("No hay jornadas Cercanas limpias para el filtro seleccionado.")
 
