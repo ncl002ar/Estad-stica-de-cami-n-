@@ -523,11 +523,11 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 112):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 113):
     import json
     def _h_bytes(b):
         return hashlib.md5(b[:65536] + str(len(b)).encode()).hexdigest()[:10] if b else "none"
-    _cache_dir = os.path.join(tempfile.gettempdir(), "camion_proc_parquet_v112")
+    _cache_dir = os.path.join(tempfile.gettempdir(), "camion_proc_parquet_v113")
     _sig = f"{_schema_v}_{_h_bytes(amrepa_bytes)}_{_h_bytes(unigis_bytes)}_{_h_bytes(nomina_bytes)}_{_h_bytes(zona_bytes)}_{_h_bytes(sial_bytes)}"
     _sig_dir = os.path.join(_cache_dir, _sig)
     _manifest_p = os.path.join(_sig_dir, "manifest.json")
@@ -635,6 +635,10 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
 
     df_u["Operacion"] = pd.to_numeric(df_u["Operacion"], errors="coerce").astype("Int64")
     df_u["Fecha_Reparto"] = _parse_dt_flex(df_u["Fecha Reparto"], fmt="%d/%m/%Y")
+    if "Categoria" in df_u.columns:
+        _c_u_norm = df_u["Categoria"].fillna("").astype(str).str.strip().str.upper()
+        _k_u_tot = _to_float_safe(df_u["KMS Total Viaje"]) if "KMS Total Viaje" in df_u.columns else pd.Series(0.0, index=df_u.index)
+        df_u["Categoria"] = np.where((_c_u_norm == "LEJANA") | (_k_u_tot.fillna(0.0) > 100.0), "Lejana", "Cercana")
 
     # Parseo de Distancia en Activacion (si viene en el reporte)
     if "Distancia en Activacion" in df_u.columns:
@@ -1437,7 +1441,11 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
     trips_pre_s5["Interno_Clean"] = np.where(ic_pre.isin(["", "0", "S/D", "NAN", "None"]), "S/D (" + dom_pre + ")", ic_pre)
     trips_pre_s5["Dominio_Clean"] = trips_pre_s5["Dominio"].fillna("").astype(str).str.strip().str.upper().str.replace(" ", "", regex=False)
     trips_pre_s5["Dominio_Valido"] = (~trips_pre_s5["Dominio_Clean"].isin(["", "SINDOMINIO", "XXX000", "XXXXXX", "NAN"])) & (~trips_pre_s5["Dominio_Clean"].str.startswith("XXX"))
-    trips_pre_s5["_is_lejana"] = (trips_pre_s5["Categoria"] == "Lejana").astype(int)
+    _cat_norm_s5 = trips_pre_s5["Categoria"].fillna("").astype(str).str.strip().str.upper()
+    _kms_tot_s5 = pd.to_numeric(trips_pre_s5["KMS_Total"], errors="coerce").fillna(0.0)
+    _is_lej_bool = (_cat_norm_s5 == "LEJANA") | (_kms_tot_s5 > 100.0)
+    trips_pre_s5["Categoria"] = np.where(_is_lej_bool, "Lejana", "Cercana")
+    trips_pre_s5["_is_lejana"] = _is_lej_bool.astype(int)
 
     def _compact_df(df_x: pd.DataFrame) -> pd.DataFrame:
         for c in df_x.columns:
@@ -3078,7 +3086,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v112")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v113")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
