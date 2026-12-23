@@ -523,7 +523,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 101):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 102):
     # 1. Lectura de archivos Excel
     df_a_raw = _read_excel_cached_parquet(amrepa_bytes, sheet_name=0, cache_tag="amrepa")
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -3027,7 +3027,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v101")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v102")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -9549,6 +9549,11 @@ with tab6:
                 )
                 _comp_tbl = _comp_tbl.merge(_tot_by_grp, on=_grp_comp, how="left")
                 _comp_tbl["Jornadas_Totales"] = _comp_tbl["Jornadas_Totales"].fillna(_comp_tbl["Jornadas_Analizadas"]).astype(int)
+                _comp_tbl["Pct_Represent"] = np.where(
+                    _comp_tbl["Jornadas_Totales"] > 0,
+                    (_comp_tbl["Jornadas_Analizadas"] / _comp_tbl["Jornadas_Totales"] * 100.0).round(1),
+                    100.0,
+                )
                 _comp_tbl["_x_comp"] = (
                     _comp_tbl[_dcol_bx].astype(str) + "<br>(n=" + _comp_tbl["Jornadas_Analizadas"].astype(int).astype(str) + ")"
                     if _scol_bx is None
@@ -9561,8 +9566,8 @@ with tab6:
                 fig_comp_b3.add_trace(go.Bar(x=_comp_tbl["_x_comp"], y=_comp_tbl["J_Tiendas_hs"].round(2), name="Med. Estadía Tiendas (hs)", marker_color="#16a34a", text=[f"{v:.1f}h" for v in _comp_tbl["J_Tiendas_hs"]], textposition="inside"))
                 _ev_half = (_comp_tbl["J_Entre_Vueltas_hs"] * 0.6).round(2)
                 _ret_half = (_comp_tbl["J_Entre_Vueltas_hs"] * 0.4).round(2)
-                fig_comp_b3.add_trace(go.Bar(x=_comp_tbl["_x_comp"], y=_ev_half, name="Med. Entre Vueltas (hs)", marker_color="#f59e0b", text=[f"{v:.1f}h" if v >= 0.35 else "" for v in _ev_half], textposition="inside"))
-                fig_comp_b3.add_trace(go.Bar(x=_comp_tbl["_x_comp"], y=_ret_half, name="Med. Retorno (hs)", marker_color="#a855f7", text=[f"{v:.1f}h" if v >= 0.35 else "" for v in _ret_half], textposition="inside"))
+                fig_comp_b3.add_trace(go.Bar(x=_comp_tbl["_x_comp"], y=_ev_half, name="Med. Entre Vueltas (hs)", marker_color="#f59e0b", text=[f"{v:.1f}h" if v >= 0.55 else "" for v in _ev_half], textposition="inside", textfont=dict(size=10, color="#0f172a")))
+                fig_comp_b3.add_trace(go.Bar(x=_comp_tbl["_x_comp"], y=_ret_half, name="Med. Retorno (hs)", marker_color="#a855f7", text=[f"{v:.1f}h" if v >= 0.55 else "" for v in _ret_half], textposition="inside", textfont=dict(size=10, color="#ffffff")))
                 fig_comp_b3.update_layout(
                     barmode="stack",
                     title=dict(text="Composición Mediana de la Jornada (hs)", y=0.96, yanchor="top"),
@@ -9581,11 +9586,12 @@ with tab6:
                     st.plotly_chart(_fig_bx_main, use_container_width=True)
 
                 # Tabla resumen de composición
-                _cols_show_c3 = _grp_comp + ["Jornadas_Totales", "Jornadas_Analizadas", "Med_KMS_Dia", "Med_Tiendas_Dia", "J_CD_hs", "J_Ruta_hs", "J_Tiendas_hs", "J_Entre_Vueltas_hs", "Med_Duracion_hs", "P90_Duracion_hs"]
+                _cols_show_c3 = _grp_comp + ["Jornadas_Totales", "Jornadas_Analizadas", "Pct_Represent", "Med_KMS_Dia", "Med_Tiendas_Dia", "J_CD_hs", "J_Ruta_hs", "J_Tiendas_hs", "J_Entre_Vueltas_hs", "Med_Duracion_hs", "P90_Duracion_hs"]
                 _ren_c3 = {
                     _dcol_bx: _bx_dim_lbl,
                     "Jornadas_Totales": "Jornadas Totales",
                     "Jornadas_Analizadas": "Jornadas Analizadas",
+                    "Pct_Represent": "% Represent.",
                     "Med_KMS_Dia": "Med. km/Día",
                     "Med_Tiendas_Dia": "Med. Tiendas/Día",
                     "J_CD_hs": "Med. CD (hs)",
@@ -9938,7 +9944,7 @@ with tab6:
                     choices_causas_r1 = [
                         "Rotación 2+ (OK)",
                         "1. Ruta larga / 3+ tiendas",
-                        "2. Demora en CD (>1:30 hs) o Tienda (>1:00 hs)",
+                        "2. Demora en CD (>1:30 hs)",
                         "3. Salida tardía del CD (>=10:00 hs)",
                         "4. Sub-utilizado con margen (libre <=14:30 hs)",
                     ]
