@@ -523,7 +523,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 108):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 109):
     # 1. Lectura de archivos Excel
     df_a_raw = _read_excel_cached_parquet(amrepa_bytes, sheet_name=0, cache_tag="amrepa")
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -3027,7 +3027,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v108")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v109")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -9874,12 +9874,13 @@ with tab6:
                     # Clasificación automática de causa raíz para jornadas de Rotación 1 (CD y Tienda separados)
                     _cd_hs_r1 = pd.to_numeric(j_cerc_sub["J_CD_hs"], errors="coerce").fillna(0.0) if "J_CD_hs" in j_cerc_sub.columns else pd.Series(0.0, index=j_cerc_sub.index)
                     _tda_hs_r1 = pd.to_numeric(j_cerc_sub["J_Tiendas_hs"], errors="coerce").fillna(0.0) if "J_Tiendas_hs" in j_cerc_sub.columns else pd.Series(0.0, index=j_cerc_sub.index)
+                    _tda_lim_r1 = np.where(j_cerc_sub["Tiendas_Dia"].fillna(1) >= 2, 2.0, 1.0)
                     _es_ruta_larga = (j_cerc_sub["Tiendas_Dia"] >= 3) | (j_cerc_sub["KMS_Dia"] > 80.0)
                     cond_causas_r1 = [
                         j_cerc_sub["Viajes_Plan_Dia"] >= 2,
                         _es_ruta_larga & bool(incl_rutas_r1),
                         _cd_hs_r1 > 1.5,
-                        _tda_hs_r1 > 1.0,
+                        _tda_hs_r1 > _tda_lim_r1,
                         j_cerc_sub["_hr_sal_cd"] >= 10.0,
                         (j_cerc_sub["_hr_fin_j"] <= 14.5) & (j_cerc_sub["Duracion_Jornada_hs"] <= 6.0),
                     ]
@@ -9887,7 +9888,7 @@ with tab6:
                         "Rotación 2+ (OK)",
                         "1. Ruta larga / 3+ tiendas",
                         "2. Demora en CD (>1:30 hs)",
-                        "3. Estadía en Tienda (>1:00 hs)",
+                        "3. Estadía en Tienda (>1h 1T / >2h Comp.)",
                         "4. Salida tardía del CD (>=10:00 hs)",
                         "5. Sub-utilizado con margen (libre <=14:30 hs)",
                     ]
@@ -10017,11 +10018,11 @@ with tab6:
                                     default=_r1_cats[3],
                                 )
                             else:
-                                _r1_cats = ["< 45 min", "45–60 min", "60–90 min", "> 90 min"]
-                                _r1_cols = {"< 45 min": "#16a34a", "45–60 min": "#2563eb", "60–90 min": "#f59e0b", "> 90 min": "#dc2626"}
+                                _r1_cats = ["<= 1:00 h", "1:00–2:00 h", "2:00–3:00 h", "> 3:00 h"]
+                                _r1_cols = {"<= 1:00 h": "#16a34a", "1:00–2:00 h": "#2563eb", "2:00–3:00 h": "#f59e0b", "> 3:00 h": "#dc2626"}
                                 _tda_m = pd.to_numeric(_dr1_p["J_Tiendas_hs"], errors="coerce").fillna(0.0) * 60.0
                                 _dr1_p["_rng"] = np.select(
-                                    [_tda_m < 45.0, _tda_m < 60.0, _tda_m < 90.0],
+                                    [_tda_m <= 60.0, _tda_m <= 120.0, _tda_m <= 180.0],
                                     _r1_cats[:3],
                                     default=_r1_cats[3],
                                 )
@@ -10229,7 +10230,63 @@ with tab6:
                                 f"Mostrando **{_n_bit_tot:,}** jornadas de Rotación 1 "
                                 f"(**{_n_bit_ok:,}** analizadas | **{_n_bit_excl:,}** excluidas o sin datos)."
                             )
-                            st.dataframe(bit_view, use_container_width=True, hide_index=True)
+                            def _style_bit_r1(row):
+                                styles = [""] * len(row)
+                                try:
+                                    _cd_v = float(row["CD (hs)"]) if row["CD (hs)"] != "S/D" else None
+                                except Exception:
+                                    _cd_v = None
+                                try:
+                                    _tda_v = float(row["Tiendas (hs)"]) if row["Tiendas (hs)"] != "S/D" else None
+                                except Exception:
+                                    _tda_v = None
+                                try:
+                                    _cant_t = int(row["Cant. Tiendas"])
+                                except Exception:
+                                    _cant_t = 1
+                                _lim_tda = 2.0 if _cant_t >= 2 else 1.0
+                                _sal_s = str(row["Salida CD"])
+                                _sal_tarde = (":" in _sal_s) and (_sal_s >= "10:00")
+                                _mot = str(row["Motivo Detectado"])
+                                _is_excl = _mot.startswith("Excluido")
+
+                                base_bg = "background-color: #f8fafc;" if _is_excl else ""
+                                for idx_c, col_n in enumerate(row.index):
+                                    if col_n == "CD (hs)" and _cd_v is not None and _cd_v > 1.5:
+                                        styles[idx_c] = "background-color: #fee2e2; color: #991b1b; font-weight: 700;"
+                                    elif col_n == "Tiendas (hs)" and _tda_v is not None and _tda_v > _lim_tda:
+                                        styles[idx_c] = "background-color: #fee2e2; color: #991b1b; font-weight: 700;"
+                                    elif col_n == "Salida CD" and _sal_tarde:
+                                        styles[idx_c] = "background-color: #ffedd5; color: #9a3412; font-weight: 700;"
+                                    elif base_bg:
+                                        styles[idx_c] = base_bg
+                                return styles
+
+                            st.dataframe(
+                                bit_view.style.apply(_style_bit_r1, axis=1),
+                                use_container_width=True,
+                                hide_index=True,
+                                column_config={
+                                    "Fecha": st.column_config.TextColumn("Fecha", width=78),
+                                    "CD": st.column_config.TextColumn("CD", width=46),
+                                    "Interno": st.column_config.TextColumn("Int.", width=56),
+                                    "Dominio": st.column_config.TextColumn("Dom.", width=72),
+                                    "Camión": st.column_config.TextColumn("Camión", width=78),
+                                    "Viaje (Ref)": st.column_config.TextColumn("Ref", width=92),
+                                    "Cant. Tiendas": st.column_config.NumberColumn("Tdas.", format="%d", width=48),
+                                    "Tiendas": st.column_config.TextColumn("Tiendas", width=96),
+                                    "Localidades": st.column_config.TextColumn("Localidades", width=130),
+                                    "KMS": st.column_config.TextColumn("KMS", width=52),
+                                    "Inicio CD": st.column_config.TextColumn("Ini.CD", width=58),
+                                    "Salida CD": st.column_config.TextColumn("Sal.CD", width=58),
+                                    "Fin Últ. Tienda": st.column_config.TextColumn("Fin Tda", width=62),
+                                    "CD (hs)": st.column_config.TextColumn("CD(h)", width=54),
+                                    "Viaje (hs)": st.column_config.TextColumn("Viaje(h)", width=58),
+                                    "Tiendas (hs)": st.column_config.TextColumn("Tda(h)", width=56),
+                                    "Total (hs)": st.column_config.TextColumn("Tot(h)", width=54),
+                                    "Motivo Detectado": st.column_config.TextColumn("Motivo", width=185),
+                                },
+                            )
 
                             # Exportación directa disponible desde el ícono de descarga de la tabla
                         else:
