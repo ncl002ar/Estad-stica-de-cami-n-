@@ -523,7 +523,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 102):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 103):
     # 1. Lectura de archivos Excel
     df_a_raw = _read_excel_cached_parquet(amrepa_bytes, sheet_name=0, cache_tag="amrepa")
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -3027,7 +3027,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v102")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v103")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -9615,7 +9615,7 @@ with tab6:
         # =====================================================================
         # BLOQUE 4: CAMIÓN MODELO — ROTACIÓN 2 Y HOJA DE RUTA A ROTACIÓN 3 EN 12 HS
         # =====================================================================
-        st.markdown("### 6. Camión Modelo: Rotación 2 Actual vs. Objetivo `Rotación 3` en `12 hs` (Cercanas)")
+        st.markdown("### 4. Camión Modelo: Rotación 2 Actual vs. Objetivo `Rotación 3` en `12 hs` (Cercanas)")
         _jc = jornadas_clean_s6[jornadas_clean_s6["Categoria_Jornada"] == "Cercana"].copy() if not jornadas_clean_s6.empty else pd.DataFrame()
         if not _jc.empty:
             _jc_r2 = _jc[_jc["Viajes_Plan_Dia"] == 2]
@@ -9690,7 +9690,7 @@ with tab6:
         # =====================================================================
         # BLOQUE 5: TRAZABILIDAD COMPLETA DE LA JORNADA POR INTERNO (COMPACTA, SIN SCROLL)
         # =====================================================================
-        st.markdown("### 4. Trazabilidad Completa de la Jornada por Interno")
+        st.markdown("### 5. Trazabilidad Completa de la Jornada por Interno")
         st.caption("Filtrá por **Rango de Jornada**, **Fecha**, **CD**, **Rotación**, **Interno** o **Tienda** para ver el detalle paso a paso.")
 
         _t6_src_u = data["audit_raw_u"].copy()
@@ -9746,8 +9746,19 @@ with tab6:
 
             _tf_cat, _tf_tv, _tf0, _tf1, _tf2, _tf3, _tf4, _tf5 = st.columns([0.72, 0.88, 0.74, 0.74, 0.58, 0.72, 0.72, 0.72])
             with _tf_cat:
-                _sel_cat_t6 = st.selectbox("Categoría:", options=["Todas", "Cercana", "Lejana"], index=0, key="s6_traz_cat")
-            _df_tr_cat = _t6_src_u if _sel_cat_t6 == "Todas" else _t6_src_u[_t6_src_u["Categoria"].fillna("Sin dato").astype(str) == _sel_cat_t6]
+                _sel_cat_t6 = st.selectbox("Categoría:", options=["Todas", "Cercana", "Lejana", "Mixta"], index=0, key="s6_traz_cat")
+            if _sel_cat_t6 == "Todas":
+                _df_tr_cat = _t6_src_u
+            elif _sel_cat_t6 == "Mixta":
+                _j_mix_refs = set()
+                if not jornadas_clean_s6.empty:
+                    for _rj in jornadas_clean_s6[jornadas_clean_s6["Categoria_Jornada"] == "Mixta"]["Refs_Viajes_Dia"].dropna():
+                        for _rf in str(_rj).split("|"):
+                            if _rf.strip():
+                                _j_mix_refs.add(_rf.strip())
+                _df_tr_cat = _t6_src_u[_t6_src_u["Ref_Clean"].isin(_j_mix_refs)]
+            else:
+                _df_tr_cat = _t6_src_u[_t6_src_u["Categoria"].fillna("Sin dato").astype(str) == _sel_cat_t6]
             with _tf_tv:
                 _sel_tv_t6 = st.selectbox("Tipo Viaje:", options=["Todos", "1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas"], index=0, key="s6_traz_tv")
             _df_tr_tv = _df_tr_cat if _sel_tv_t6 == "Todos" else _df_tr_cat[_df_tr_cat["Tipo_Viaje"] == _sel_tv_t6]
@@ -9894,7 +9905,7 @@ with tab6:
         # -------------------------------------------------------------------------
         # BLOQUE 6: AUDITORÍA DE ROTACIÓN 1 EN CERCANAS (¿POR QUÉ ROTAN 1 VEZ?)
         # -------------------------------------------------------------------------
-        st.markdown("### 5. Auditoría de Rotación 1 en Cercanas: Diagnóstico y Casos Puntuales")
+        st.markdown("### 6. Auditoría de Rotación 1 en Cercanas: Diagnóstico y Casos Puntuales")
         st.caption(
             "Explica **por qué los camiones en operación Cercana hicieron 1 sola vuelta en el día** en lugar de 2: "
             "evolución diaria de `Rotación 1 vs. Rotación 2`, clasificación automática de causas operativas, ranking de internos y bitácora caso por caso."
@@ -9933,11 +9944,15 @@ with tab6:
                     j_cerc_sub["_hr_sal_cd"] = j_cerc_sub["_dt_sal_cd"].dt.hour + j_cerc_sub["_dt_sal_cd"].dt.minute / 60.0
                     j_cerc_sub["_hr_fin_j"] = j_cerc_sub["_dt_fin_j"].dt.hour + j_cerc_sub["_dt_fin_j"].dt.minute / 60.0
 
-                    # Clasificación automática de causa raíz para jornadas de Rotación 1
+                    # Clasificación automática de causa raíz para jornadas de Rotación 1 (CD y Tienda separados)
+                    _cd_hs_r1 = pd.to_numeric(j_cerc_sub["J_CD_hs"], errors="coerce").fillna(0.0) if "J_CD_hs" in j_cerc_sub.columns else pd.Series(0.0, index=j_cerc_sub.index)
+                    _tda_hs_r1 = pd.to_numeric(j_cerc_sub["J_Tiendas_hs"], errors="coerce").fillna(0.0) if "J_Tiendas_hs" in j_cerc_sub.columns else pd.Series(0.0, index=j_cerc_sub.index)
+                    _es_ruta_larga = (j_cerc_sub["Tiendas_Dia"] >= 3) | (j_cerc_sub["KMS_Dia"] > 80.0)
                     cond_causas_r1 = [
                         j_cerc_sub["Viajes_Plan_Dia"] >= 2,
-                        (j_cerc_sub["Tiendas_Dia"] >= 3) | (j_cerc_sub["KMS_Dia"] > 80.0),
-                        j_cerc_sub["Duracion_Jornada_hs"] >= 6.5,
+                        _es_ruta_larga & bool(inc_rutas_r1),
+                        _cd_hs_r1 > 1.5,
+                        _tda_hs_r1 > 1.0,
                         j_cerc_sub["_hr_sal_cd"] >= 10.0,
                         (j_cerc_sub["_hr_fin_j"] <= 14.5) & (j_cerc_sub["Duracion_Jornada_hs"] <= 6.0),
                     ]
@@ -9945,10 +9960,11 @@ with tab6:
                         "Rotación 2+ (OK)",
                         "1. Ruta larga / 3+ tiendas",
                         "2. Demora en CD (>1:30 hs)",
-                        "3. Salida tardía del CD (>=10:00 hs)",
-                        "4. Sub-utilizado con margen (libre <=14:30 hs)",
+                        "3. Estadía en Tienda (>1:00 hs)",
+                        "4. Salida tardía del CD (>=10:00 hs)",
+                        "5. Sub-utilizado con margen (libre <=14:30 hs)",
                     ]
-                    j_cerc_sub["Causa_Rot1"] = np.select(cond_causas_r1, choices_causas_r1, default="5. Cierre vespertino sin 2ª vuelta")
+                    j_cerc_sub["Causa_Rot1"] = np.select(cond_causas_r1, choices_causas_r1, default="6. Cierre vespertino sin 2ª vuelta")
 
                     tot_c_sub = int(len(j_cerc_sub))
                     r1_df = j_cerc_sub[j_cerc_sub["Tipo_Rot"] == "Rotación 1"].copy()
