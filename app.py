@@ -523,7 +523,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 97):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 98):
     # 1. Lectura de archivos Excel
     df_a_raw = _read_excel_cached_parquet(amrepa_bytes, sheet_name=0, cache_tag="amrepa")
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -3019,7 +3019,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v97")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v98")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -9000,19 +9000,11 @@ with tab6:
         _MIN_DUR_J6, _MAX_DUR_J6 = 1.0, 24.0
         _CD_STD_FIXED_6 = ((501, 75.0), (503, 82.0), (504, 101.0), (508, 110.0), (509, 65.0), (514, 111.0))
 
-        # Filtros superiores rápidos: Categoría, Tipo de Viaje (multiselect) y Operación/CD (multiselect)
-        t6_f0, t6_f1, t6_f2 = st.columns([0.95, 1.35, 1.15])
+        # Filtros superiores rápidos: Categoría | Operación (CD) | Tipo de Viaje | Tipo de Camión
+        t6_f0, t6_f1, t6_f2, t6_f3 = st.columns([0.95, 1.0, 1.2, 1.15])
         with t6_f0:
             cat_j6_top = st.radio("Categoría:", options=["Todas", "Cercana", "Lejana"], index=0, horizontal=True, key="s6_cat_top_new")
         with t6_f1:
-            tv_j6_ms = st.multiselect(
-                "Tipo de Viaje:",
-                options=["1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas"],
-                default=[],
-                placeholder="Todos los tipos",
-                key="s6_tv_top_ms",
-            )
-        with t6_f2:
             _cd_opts_t6 = sorted(trips_pre_filt["Operacion"].dropna().astype(int).astype(str).unique().tolist()) if not trips_pre_filt.empty else []
             cd_j6_ms = st.multiselect(
                 "Operación (CD):",
@@ -9021,14 +9013,33 @@ with tab6:
                 placeholder="Todos los CDs",
                 key="s6_cd_top_ms",
             )
+        with t6_f2:
+            tv_j6_ms = st.multiselect(
+                "Tipo de Viaje:",
+                options=["1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas"],
+                default=[],
+                placeholder="Todos los tipos",
+                key="s6_tv_top_ms",
+            )
+        with t6_f3:
+            _cam_opts_t6 = sorted([str(c) for c in trips_pre_filt["Tipo_Vehiculo"].dropna().unique()]) if not trips_pre_filt.empty else []
+            cam_j6_ms = st.multiselect(
+                "Tipo de Camión:",
+                options=_cam_opts_t6,
+                default=[],
+                placeholder="Todos los camiones",
+                key="s6_cam_top_ms",
+            )
 
         trips_pre_s6 = trips_pre_filt
         if cat_j6_top != "Todas":
             trips_pre_s6 = trips_pre_s6[trips_pre_s6["Categoria"].fillna("Sin dato").astype(str) == cat_j6_top].copy()
-        if tv_j6_ms:
-            trips_pre_s6 = trips_pre_s6[trips_pre_s6["Tipo_Viaje"].fillna("Sin dato").astype(str).isin(set(tv_j6_ms))].copy()
         if cd_j6_ms:
             trips_pre_s6 = trips_pre_s6[trips_pre_s6["Operacion"].astype(int).astype(str).isin(set(cd_j6_ms))].copy()
+        if tv_j6_ms:
+            trips_pre_s6 = trips_pre_s6[trips_pre_s6["Tipo_Viaje"].fillna("Sin dato").astype(str).isin(set(tv_j6_ms))].copy()
+        if cam_j6_ms:
+            trips_pre_s6 = trips_pre_s6[trips_pre_s6["Tipo_Vehiculo"].fillna("Sin dato").astype(str).isin(set(cam_j6_ms))].copy()
 
         # Evaluar únicamente datos reales (SIAL prioritario + UNIGIS respaldo)
         trips_eval_s6, viajes_ok_s6, jornadas_all_s6, jornadas_clean_s6, jornadas_excl_s6, _, _ = _get_s5_s6_evaluated_datasets(
@@ -9076,6 +9087,10 @@ with tab6:
         _n_sial_j = int((trips_eval_s6["Fuente_CD_S5"] == "SIAL").sum()) if "Fuente_CD_S5" in trips_eval_s6.columns else 0
         _pct_sial_j = (_n_sial_j / len(trips_eval_s6) * 100) if len(trips_eval_s6) > 0 else 0.0
         _med_kms_j = float(jornadas_clean_s6["KMS_Dia"].median()) if _ok_j > 0 else 0.0
+        _km_r1 = float(jornadas_clean_s6.loc[jornadas_clean_s6["Viajes_Plan_Dia"] == 1, "KMS_Dia"].median()) if _r1_cnt > 0 else 0.0
+        _km_r2 = float(jornadas_clean_s6.loc[jornadas_clean_s6["Viajes_Plan_Dia"] == 2, "KMS_Dia"].median()) if _r2_cnt > 0 else 0.0
+        _km_r3 = float(jornadas_clean_s6.loc[jornadas_clean_s6["Viajes_Plan_Dia"] >= 3, "KMS_Dia"].median()) if _r3_cnt > 0 else 0.0
+        _km_rot_str = f"1V: {_km_r1:.0f} | 2V: {_km_r2:.0f} | 3V: {_km_r3:.0f} km" if _ok_j > 0 else "Suma kms x viaje del día"
 
         k6_1, k6_2, k6_3, k6_4, k6_5, k6_6 = st.columns(6)
         with k6_1:
@@ -9092,7 +9107,7 @@ with tab6:
         with k6_2:
             st.markdown(
                 _kpi_card_html(
-                    f"Mediana Jornada ({cat_j6_top})",
+                    "Mediana Jornada",
                     f"{_med_dur_j:.1f} hs",
                     f"P90 crítico: {_p90_dur_j:.1f} hs",
                     "#1d4ed8",
@@ -9114,11 +9129,11 @@ with tab6:
         with k6_4:
             st.markdown(
                 _kpi_card_html(
-                    "Cobertura SIAL CD",
+                    "Estadías en CD (SIAL)",
                     f"{_pct_sial_j:.1f}%",
                     f"{_fmt_int(_n_sial_j)} viajes con SIAL",
                     "#0f172a",
-                    "Respaldo automático UNIGIS",
+                    "Viajes con horario real SIAL (resto: UNIGIS)",
                 ),
                 unsafe_allow_html=True,
             )
@@ -9129,7 +9144,7 @@ with tab6:
                     f"{_med_kms_j:.0f} km",
                     "Recorrido diario x interno",
                     "#d97706",
-                    "Meta en 12 hs",
+                    _km_rot_str,
                 ),
                 unsafe_allow_html=True,
             )
@@ -9140,7 +9155,7 @@ with tab6:
                     f"{_med_ret_2v:.0f} min" if _n_ret_2v > 0 else "S/D",
                     f"{_fmt_int(_n_ret_2v)} tramos medidos",
                     "#0891b2",
-                    f"SIAL: <b>{_fmt_int(_n_ret_2v_sial)}</b> | UNIGIS: <b>{_fmt_int(_n_ret_2v_uni)}</b>",
+                    f"Solo 2ª+ vueltas (sal. últ. tda. → entr. CD)",
                 ),
                 unsafe_allow_html=True,
             )
@@ -9155,11 +9170,11 @@ with tab6:
             _cds_j6 = sorted(jornadas_clean_s6["Operacion"].dropna().astype(int).astype(str).unique().tolist())
             _meses_j6 = sorted(jornadas_clean_s6["Mes_Label"].dropna().astype(str).unique().tolist())
 
-            r6_0, r6_1, r6_2, r6_3, r6_4 = st.columns([1.05, 0.8, 0.9, 0.85, 0.8])
+            r6_0, r6_1, r6_2, r6_3, r6_4, r6_5 = st.columns([1.05, 0.72, 0.75, 0.85, 0.85, 0.78])
             with r6_0:
                 _r6_grp = st.selectbox(
                     "Agrupar por:",
-                    ["Semana (N° Sem)", "Día (Perfil semanal)", "Día por CD (comparar almacenes)", "Mes", "CD"],
+                    ["Semana (N° Sem)", "Día (Perfil semanal)", "Día por CD (comparar almacenes)", "Mes", "CD", "Tipo de Viaje", "Tipo de Camión"],
                     index=0,
                     key="s6_r_grp",
                 )
@@ -9169,8 +9184,10 @@ with tab6:
                 _default_cds_cmp = [c for c in ["501", "503", "514"] if c in _cds_j6] if _r6_grp == "Día por CD (comparar almacenes)" else []
                 _r6_cd = st.multiselect("CD(s):", options=_cds_j6, default=_default_cds_cmp, placeholder="Todos", key="s6_r_cd")
             with r6_3:
-                _r6_cam = st.multiselect("Tipo de Camión:", options=sorted([str(c) for c in jornadas_clean_s6["Tipo_Vehiculo"].dropna().unique()]), default=[], placeholder="Todos", key="s6_r_cam")
+                _r6_tv = st.multiselect("Tipo de Viaje:", options=["1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas"], default=[], placeholder="Todos", key="s6_r_tv")
             with r6_4:
+                _r6_cam = st.multiselect("Tipo de Camión:", options=sorted([str(c) for c in jornadas_clean_s6["Tipo_Vehiculo"].dropna().unique()]), default=[], placeholder="Todos", key="s6_r_cam")
+            with r6_5:
                 _r6_modo = st.radio("Barras en:", options=["Cantidad", "% del total"], index=0, horizontal=True, key="s6_r_modo")
 
             _df_r6 = jornadas_clean_s6.copy()
@@ -9178,6 +9195,12 @@ with tab6:
                 _df_r6 = _df_r6[_df_r6["Mes_Label"].astype(str).isin(set(_r6_mes))]
             if _r6_cd:
                 _df_r6 = _df_r6[_df_r6["Operacion"].astype(int).astype(str).isin(set(_r6_cd))]
+            if _r6_tv:
+                _tv_p_map = {"1 tienda": "1T", "2 tiendas": "2T", "3 tiendas": "3T", "Rutas +3 tiendas": "Rutas+3"}
+                _mask_tv_r6 = pd.Series(False, index=_df_r6.index)
+                for _tvi in _r6_tv:
+                    _mask_tv_r6 = _mask_tv_r6 | _df_r6["Detalle_Viajes_Dia"].fillna("").str.contains(_tv_p_map[_tvi], regex=False)
+                _df_r6 = _df_r6[_mask_tv_r6]
             if _r6_cam:
                 _df_r6 = _df_r6[_df_r6["Tipo_Vehiculo"].astype(str).isin(set(_r6_cam))]
 
@@ -9773,7 +9796,7 @@ with tab6:
                 _df_tr3 = _df_tr3.merge(_v_span[["Ref_Clean", "D.V."]], on="Ref_Clean", how="left")
 
                 st.dataframe(
-                    _df_tr3.head(800)[[
+                    _df_tr3[[
                         "_f_str", "_int_str", "Dominio", "Ref_Clean", "_rot_dia", "Tipo_Viaje", "Zona", "Localidad",
                         "Lleg.", "I.Desc", "F.Desc", "Sal.", "Est.(m)", "Viaje(m)",
                         "Kms", "Vel.", "D.V.", "D.J.", "_fuente_show"
