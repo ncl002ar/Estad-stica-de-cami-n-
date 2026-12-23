@@ -523,7 +523,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 109):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 110):
     # 1. Lectura de archivos Excel
     df_a_raw = _read_excel_cached_parquet(amrepa_bytes, sheet_name=0, cache_tag="amrepa")
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -3027,7 +3027,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v109")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v110")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -9189,7 +9189,7 @@ with tab6:
             _cds_j6 = sorted(_j_rot_base["Operacion"].dropna().astype(int).astype(str).unique().tolist())
             _meses_j6 = sorted(_j_rot_base["Mes_Label"].dropna().astype(str).unique().tolist())
 
-            r6_0, r6_1, r6_2, r6_3, r6_4, r6_5 = st.columns([1.05, 0.72, 0.75, 0.85, 0.85, 0.78])
+            r6_0, r6_cat, r6_1, r6_2, r6_3, r6_4, r6_5 = st.columns([1.02, 0.78, 0.65, 0.70, 0.78, 0.78, 0.72])
             with r6_0:
                 _r6_grp = st.selectbox(
                     "Agrupar por:",
@@ -9197,6 +9197,8 @@ with tab6:
                     index=0,
                     key="s6_r_grp",
                 )
+            with r6_cat:
+                _r6_cat = st.multiselect("Categoría:", options=["Cercana", "Lejana", "Mixta"], default=[], placeholder="Todas", key="s6_r_cat")
             with r6_1:
                 _r6_mes = st.multiselect("Mes(es):", options=_meses_j6, default=[], placeholder="Todos", key="s6_r_mes")
             with r6_2:
@@ -9210,6 +9212,8 @@ with tab6:
                 _r6_modo = st.radio("Barras en:", options=["Cantidad", "% del total"], index=0, horizontal=True, key="s6_r_modo")
 
             _df_r6 = _j_rot_base.copy()
+            if _r6_cat:
+                _df_r6 = _df_r6[_df_r6["Categoria_Jornada"].astype(str).isin(set(_r6_cat))]
             if _r6_mes:
                 _df_r6 = _df_r6[_df_r6["Mes_Label"].astype(str).isin(set(_r6_mes))]
             if _r6_cd:
@@ -9608,7 +9612,22 @@ with tab6:
                     _comp_disp[_cc] = _comp_disp[_cc].round(0)
                 for _cc in ["J_CD_hs", "J_Ruta_hs", "J_Tiendas_hs", "J_Entre_Vueltas_hs", "Med_Duracion_hs", "P90_Duracion_hs"]:
                     _comp_disp[_cc] = _comp_disp[_cc].round(2)
-                st.dataframe(_comp_disp.rename(columns=_ren_c3), use_container_width=True, hide_index=True)
+                st.dataframe(
+                    _comp_disp.rename(columns=_ren_c3),
+                    use_container_width=True,
+                    hide_index=True,
+                    column_config={
+                        "% Represent.": st.column_config.NumberColumn("% Represent.", format="%.1f%%"),
+                        "Med. km/Día": st.column_config.NumberColumn("Med. km/Día", format="%.0f"),
+                        "Med. Tiendas/Día": st.column_config.NumberColumn("Med. Tiendas/Día", format="%.0f"),
+                        "Med. CD (hs)": st.column_config.NumberColumn("Med. CD (hs)", format="%.2f"),
+                        "Med. Viaje (hs)": st.column_config.NumberColumn("Med. Viaje (hs)", format="%.2f"),
+                        "Med. Tiendas (hs)": st.column_config.NumberColumn("Med. Tiendas (hs)", format="%.2f"),
+                        "Med. Entre Vueltas (hs)": st.column_config.NumberColumn("Med. Entre Vueltas (hs)", format="%.2f"),
+                        "Med. Duración (hs)": st.column_config.NumberColumn("Med. Duración (hs)", format="%.2f"),
+                        "P90 Duración (hs)": st.column_config.NumberColumn("P90 Duración (hs)", format="%.2f"),
+                    },
+                )
 
         st.divider()
 
@@ -9669,7 +9688,7 @@ with tab6:
             _tv_map_t6 = dq_trips_filt.set_index("Id Viaje")["Tipo_Viaje"].to_dict() if not dq_trips_filt.empty else {}
             _t6_src_u["Tipo_Viaje"] = _t6_src_u["Id Viaje"].map(_tv_map_t6).fillna("Sin dato")
 
-            _tf_cat, _tf_tv, _tf0, _tf1, _tf2, _tf3, _tf4, _tf5 = st.columns([0.72, 0.88, 0.74, 0.74, 0.58, 0.72, 0.72, 0.72])
+            _tf_cat, _tf_tv, _tf0, _tf1, _tf2, _tf3, _tf4, _tf5, _tf_ref = st.columns([0.66, 0.78, 0.68, 0.68, 0.52, 0.64, 0.64, 0.64, 0.86])
             with _tf_cat:
                 _sel_cat_t6 = st.selectbox("Categoría:", options=["Todas", "Cercana", "Lejana", "Mixta"], index=0, key="s6_traz_cat")
             if _sel_cat_t6 == "Todas":
@@ -9720,6 +9739,12 @@ with tab6:
                 _sel_tda_t6 = st.selectbox("Tienda:", options=_tda_opts_t6, index=0, key="s6_traz_tda")
             if _sel_tda_t6 != "Todas":
                 _df_tr3 = _df_tr3[_df_tr3["Tienda_Cod"].astype(str) == _sel_tda_t6]
+
+            _ref_opts_t6 = ["Todas"] + sorted([str(x) for x in _df_tr3["Ref_Clean"].dropna().unique().tolist() if str(x) not in ("", "nan")])
+            with _tf_ref:
+                _sel_ref_t6 = st.selectbox("Ref. Externa:", options=_ref_opts_t6, index=0, key="s6_traz_ref")
+            if _sel_ref_t6 != "Todas":
+                _df_tr3 = _df_tr3[_df_tr3["Ref_Clean"].astype(str) == _sel_ref_t6]
 
             _df_tr3 = _df_tr3.copy()
             if not _df_tr3.empty:
@@ -9888,9 +9913,9 @@ with tab6:
                         "Rotación 2+ (OK)",
                         "1. Ruta larga / 3+ tiendas",
                         "2. Demora en CD (>1:30 hs)",
-                        "3. Estadía en Tienda (>1h 1T / >2h Comp.)",
+                        "3. Estadía Tda (>1h 1T/>2h Comp)",
                         "4. Salida tardía del CD (>=10:00 hs)",
-                        "5. Sub-utilizado con margen (libre <=14:30 hs)",
+                        "5. Margen (libre <=14:30)",
                     ]
                     j_cerc_sub["Causa_Rot1"] = np.select(cond_causas_r1, choices_causas_r1, default="6. Cierre vespertino sin 2ª vuelta")
 
@@ -9912,7 +9937,7 @@ with tab6:
                     med_fin_hr = float(r1_df["_hr_fin_j"].median()) if not r1_df.empty else np.nan
                     fin_hhmm = f"{int(med_fin_hr):02d}:{int(round((med_fin_hr % 1) * 60)) % 60:02d} hs" if pd.notna(med_fin_hr) else "S/D"
 
-                    n_oportunidad = int((r1_df["Causa_Rot1"] == "5. Sub-utilizado con margen (libre <=14:30 hs)").sum())
+                    n_oportunidad = int((r1_df["Causa_Rot1"] == "5. Margen (libre <=14:30)").sum())
                     pct_oport = (n_oportunidad / n_r1 * 100) if n_r1 > 0 else 0.0
 
                     rk_k1, rk_k_ini, rk_k2, rk_k3 = st.columns(4)
@@ -10104,13 +10129,13 @@ with tab6:
                                 _r1_idx_df = r1_df.set_index(["Operacion", "Fecha_Reparto", "Dominio_Clean"])
                                 _clean_mot_map = _r1_idx_df["Causa_Rot1"].to_dict()
                                 _keys_r1 = list(zip(_j_r1_all_base["Operacion"], _j_r1_all_base["Fecha_Reparto"], _j_r1_all_base["Dominio_Clean"]))
-                                _j_r1_all_base["Causa_Rot1"] = [_clean_mot_map.get(k, "Excluido de análisis (s/datos o fuera de rango)") for k in _keys_r1]
+                                _j_r1_all_base["Causa_Rot1"] = [_clean_mot_map.get(k, "Excluido (s/datos o rango)") for k in _keys_r1]
                                 for _jc in ["J_CD_hs", "J_Ruta_hs", "J_Tiendas_hs"]:
                                     if _jc in _r1_idx_df.columns:
                                         _jc_map = _r1_idx_df[_jc].to_dict()
                                         _j_r1_all_base[_jc] = [_jc_map.get(k, np.nan) for k in _keys_r1]
                             else:
-                                _j_r1_all_base["Causa_Rot1"] = "Excluido de análisis (s/datos o fuera de rango)"
+                                _j_r1_all_base["Causa_Rot1"] = "Excluido (s/datos o rango)"
 
                             # Mapear Tiendas y Localidades concatenadas por Ref_Clean desde dq_stores_filt
                             _refs_r1 = set()
@@ -10193,7 +10218,7 @@ with tab6:
                                     bit_df[_c_dst] = "S/D"
 
                             _n_bit_tot = int(len(bit_df))
-                            _n_bit_excl = int((bit_df["Causa_Rot1"] == "Excluido de análisis (s/datos o fuera de rango)").sum())
+                            _n_bit_excl = int((bit_df["Causa_Rot1"] == "Excluido (s/datos o rango)").sum())
                             _n_bit_ok = _n_bit_tot - _n_bit_excl
 
                             bit_view = bit_df[
@@ -10284,7 +10309,7 @@ with tab6:
                                     "Viaje (hs)": st.column_config.TextColumn("Viaje(h)", width=58),
                                     "Tiendas (hs)": st.column_config.TextColumn("Tda(h)", width=56),
                                     "Total (hs)": st.column_config.TextColumn("Tot(h)", width=54),
-                                    "Motivo Detectado": st.column_config.TextColumn("Motivo", width=185),
+                                    "Motivo Detectado": st.column_config.TextColumn("Motivo", width=260),
                                 },
                             )
 
@@ -10366,6 +10391,8 @@ with tab6:
                             hide_index=True,
                             column_config={
                                 "% Rot. 1": st.column_config.ProgressColumn("% Rot. 1", format="%.1f%%", min_value=0, max_value=100),
+                                "Med. Jornada (hs)": st.column_config.NumberColumn("Med. Jornada (hs)", format="%.2f hs"),
+                                "Med. KMS": st.column_config.NumberColumn("Med. KMS", format="%.1f km"),
                             },
                         )
 
