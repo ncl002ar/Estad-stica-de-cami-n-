@@ -523,7 +523,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 100):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 101):
     # 1. Lectura de archivos Excel
     df_a_raw = _read_excel_cached_parquet(amrepa_bytes, sheet_name=0, cache_tag="amrepa")
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -2816,6 +2816,7 @@ def _eval_viajes_jornadas_s5_cached(
                 Semana_Sort=("Semana_Sort", "first"),
                 Semana_Label=("Semana_Label", "first"),
                 Tiene_Lejana=("_is_lejana", "max"),
+                Tiene_Cercana=("_is_lejana", lambda s: int((s == 0).any())),
                 Viajes_Plan_Dia=("Id Viaje", "count"),
                 Viajes_OK_Dia=(ok_col, "sum"),
                 Viajes_Imputados_Dia=("CD_Imputado", "sum"),
@@ -2829,7 +2830,14 @@ def _eval_viajes_jornadas_s5_cached(
                 Refs_Viajes_Dia=("Ref_Clean", lambda s: " | ".join(s.dropna().astype(str).tolist())),
             )
         )
-        j_df["Categoria_Jornada"] = np.where(j_df["Tiene_Lejana"] == 1, "Lejana", "Cercana")
+        j_df["Categoria_Jornada"] = np.select(
+            [
+                (j_df["Tiene_Lejana"] == 1) & (j_df["Tiene_Cercana"] == 1),
+                j_df["Tiene_Lejana"] == 1,
+            ],
+            ["Mixta", "Lejana"],
+            default="Cercana",
+        )
         j_df["Viajes_OK_Dia"] = j_df["Viajes_OK_Dia"].astype(int)
         j_df["Viajes_Imputados_Dia"] = j_df["Viajes_Imputados_Dia"].astype(int)
         j_df["Todos_Viajes_OK"] = j_df["Viajes_Plan_Dia"] == j_df["Viajes_OK_Dia"]
@@ -3019,7 +3027,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v100")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v101")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -9467,7 +9475,7 @@ with tab6:
             with bx_c2:
                 _bx_cd = st.multiselect("CD(s):", options=_cds_b3, default=[], placeholder="Todos", key="s6_bx_cd")
             with bx_c3:
-                _bx_cat = st.selectbox("Categoría:", options=["Todas", "Cercana", "Lejana"], index=0, key="s6_bx_cat")
+                _bx_cat = st.selectbox("Categoría:", options=["Todas", "Cercana", "Lejana", "Mixta"], index=0, key="s6_bx_cat")
             with bx_c4:
                 _bx_tv = st.multiselect("Tipo de Viaje:", options=["1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas"], default=[], placeholder="Todos", key="s6_bx_tv")
             with bx_c5:
@@ -9601,7 +9609,7 @@ with tab6:
         # =====================================================================
         # BLOQUE 4: CAMIÓN MODELO — ROTACIÓN 2 Y HOJA DE RUTA A ROTACIÓN 3 EN 12 HS
         # =====================================================================
-        st.markdown("### 4. Camión Modelo: Rotación 2 Actual vs. Objetivo `Rotación 3` en `12 hs` (Cercanas)")
+        st.markdown("### 6. Camión Modelo: Rotación 2 Actual vs. Objetivo `Rotación 3` en `12 hs` (Cercanas)")
         _jc = jornadas_clean_s6[jornadas_clean_s6["Categoria_Jornada"] == "Cercana"].copy() if not jornadas_clean_s6.empty else pd.DataFrame()
         if not _jc.empty:
             _jc_r2 = _jc[_jc["Viajes_Plan_Dia"] == 2]
@@ -9676,7 +9684,7 @@ with tab6:
         # =====================================================================
         # BLOQUE 5: TRAZABILIDAD COMPLETA DE LA JORNADA POR INTERNO (COMPACTA, SIN SCROLL)
         # =====================================================================
-        st.markdown("### 5. Trazabilidad Completa de la Jornada por Interno")
+        st.markdown("### 4. Trazabilidad Completa de la Jornada por Interno")
         st.caption("Filtrá por **Rango de Jornada**, **Fecha**, **CD**, **Rotación**, **Interno** o **Tienda** para ver el detalle paso a paso.")
 
         _t6_src_u = data["audit_raw_u"].copy()
@@ -9880,7 +9888,7 @@ with tab6:
         # -------------------------------------------------------------------------
         # BLOQUE 6: AUDITORÍA DE ROTACIÓN 1 EN CERCANAS (¿POR QUÉ ROTAN 1 VEZ?)
         # -------------------------------------------------------------------------
-        st.markdown("### 6. Auditoría de Rotación 1 en Cercanas: Diagnóstico y Casos Puntuales")
+        st.markdown("### 5. Auditoría de Rotación 1 en Cercanas: Diagnóstico y Casos Puntuales")
         st.caption(
             "Explica **por qué los camiones en operación Cercana hicieron 1 sola vuelta en el día** en lugar de 2: "
             "evolución diaria de `Rotación 1 vs. Rotación 2`, clasificación automática de causas operativas, ranking de internos y bitácora caso por caso."
@@ -9930,7 +9938,7 @@ with tab6:
                     choices_causas_r1 = [
                         "Rotación 2+ (OK)",
                         "1. Ruta larga / 3+ tiendas",
-                        "2. Demora en CD o Tiendas (>=6,5 hs)",
+                        "2. Demora en CD (>1:30 hs) o Tienda (>1:00 hs)",
                         "3. Salida tardía del CD (>=10:00 hs)",
                         "4. Sub-utilizado con margen (libre <=14:30 hs)",
                     ]
@@ -10273,23 +10281,7 @@ with tab6:
                             st.caption(f"Mostrando **{len(bit_view):,}** jornadas de Rotación 1.")
                             st.dataframe(bit_view, use_container_width=True, hide_index=True)
 
-                            if st.button("⚙️ Preparar Bitácora Rotación 1 en Excel (.xlsx)", key="prep_xl_r1_s6"):
-                                out_r1 = io.BytesIO()
-                                with pd.ExcelWriter(out_r1, engine="openpyxl") as writer:
-                                    rk_r1_show.to_excel(writer, sheet_name="1_Ranking_Internos_Rot1", index=False)
-                                    bit_view.to_excel(writer, sheet_name="2_Detalle_Casos_Rot1", index=False)
-                                    for ws in writer.sheets.values():
-                                        if ws.max_row >= 1 and ws.max_column >= 1:
-                                            ws.auto_filter.ref = ws.dimensions
-                                st.session_state["_xl_r1_s6_bytes"] = out_r1.getvalue()
-                            if st.session_state.get("_xl_r1_s6_bytes"):
-                                st.download_button(
-                                    label="📥 Descargar Auditoría de Rotación 1 en Excel (.xlsx)",
-                                    data=st.session_state["_xl_r1_s6_bytes"],
-                                    file_name="Auditoria_Rotacion_1_Cercanas.xlsx",
-                                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                    key="dl_xl_r1_s6",
-                                )
+                            # Exportación directa disponible desde el ícono de descarga de la tabla
                         else:
                             st.info("No hay jornadas de Rotación 1 que coincidan con los filtros seleccionados.")
             else:
