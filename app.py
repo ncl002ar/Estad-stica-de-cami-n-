@@ -523,7 +523,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 99):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 100):
     # 1. Lectura de archivos Excel
     df_a_raw = _read_excel_cached_parquet(amrepa_bytes, sheet_name=0, cache_tag="amrepa")
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -3019,7 +3019,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v99")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v100")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -9440,9 +9440,16 @@ with tab6:
         # BLOQUE 3: DURACIÓN, COMPOSICIÓN Y DIAGRAMA DE CAJAS DE JORNADAS (DEDICADO)
         # =====================================================================
         st.markdown("### 3. Duración, Composición y Diagrama de Cajas de Jornadas")
+        st.caption(
+            "**¿Qué suma cada componente en la Composición Mediana de la Jornada?**  \n"
+            "• **`Med. CD (hs)`**: suma de las estadías en CD de **todos los viajes del día** (en rotación 2, suma las 2 cargas en CD).  \n"
+            "• **`Med. Viaje (hs)`**: tiempo total en ruta sumando **todos los viajes del día** (`CD → Tiendas`, excluye retorno).  \n"
+            "• **`Med. Tiendas (hs)`**: suma de las estadías de descarga en **todas las tiendas** del día.  \n"
+            "• **`Med. Entre Vueltas (hs)` / `Retorno`**: tiempo transcurrido entre el fin de un viaje y el ingreso al CD del siguiente."
+        )
         if not jornadas_clean_s6.empty:
             _cds_b3 = sorted(jornadas_clean_s6["Operacion"].dropna().astype(int).astype(str).unique().tolist())
-            bx_c0, bx_c1, bx_c2, bx_c3, bx_c4, bx_c5 = st.columns([0.95, 0.85, 0.72, 0.85, 0.85, 0.78])
+            bx_c0, bx_c1, bx_c2, bx_c3, bx_c4, bx_c5, bx_c6 = st.columns([0.92, 0.82, 0.68, 0.72, 0.82, 0.82, 0.76])
             with bx_c0:
                 _bx_dim_lbl = st.selectbox(
                     "Agrupar por:",
@@ -9460,25 +9467,40 @@ with tab6:
             with bx_c2:
                 _bx_cd = st.multiselect("CD(s):", options=_cds_b3, default=[], placeholder="Todos", key="s6_bx_cd")
             with bx_c3:
-                _bx_tv = st.multiselect("Tipo de Viaje:", options=["1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas"], default=[], placeholder="Todos", key="s6_bx_tv")
+                _bx_cat = st.selectbox("Categoría:", options=["Todas", "Cercana", "Lejana"], index=0, key="s6_bx_cat")
             with bx_c4:
-                _bx_cam = st.multiselect("Tipo de Camión:", options=sorted([str(c) for c in jornadas_clean_s6["Tipo_Vehiculo"].dropna().unique()]), default=[], placeholder="Todos", key="s6_bx_cam")
+                _bx_tv = st.multiselect("Tipo de Viaje:", options=["1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas"], default=[], placeholder="Todos", key="s6_bx_tv")
             with bx_c5:
+                _bx_cam = st.multiselect("Tipo de Camión:", options=sorted([str(c) for c in jornadas_clean_s6["Tipo_Vehiculo"].dropna().unique()]), default=[], placeholder="Todos", key="s6_bx_cam")
+            with bx_c6:
                 _bx_rot = st.multiselect("Rotación:", options=["1 Vuelta", "2 Vueltas", "3 Vueltas"], default=["2 Vueltas"], placeholder="Todas", key="s6_bx_rot")
 
-            _df_bx = jornadas_clean_s6.copy()
-            if _bx_cd:
-                _df_bx = _df_bx[_df_bx["Operacion"].astype(int).astype(str).isin(set(_bx_cd))]
-            if _bx_tv:
-                _tv_p_bx = {"1 tienda": "1T", "2 tiendas": "2T", "3 tiendas": "3T", "Rutas +3 tiendas": "Rutas+3"}
-                _mask_tv_bx = pd.Series(False, index=_df_bx.index)
-                for _tvi in _bx_tv:
-                    _mask_tv_bx = _mask_tv_bx | _df_bx["Detalle_Viajes_Dia"].fillna("").str.contains(_tv_p_bx[_tvi], regex=False)
-                _df_bx = _df_bx[_mask_tv_bx]
-            if _bx_cam:
-                _df_bx = _df_bx[_df_bx["Tipo_Vehiculo"].astype(str).isin(set(_bx_cam))]
-            if _bx_rot:
-                _df_bx = _df_bx[_df_bx["Vueltas_Label"].isin(set(_bx_rot))]
+            def _apply_b3_filters(df_in: pd.DataFrame) -> pd.DataFrame:
+                d = df_in.copy()
+                if "Vueltas_Label" not in d.columns:
+                    d["Vueltas_Label"] = np.select(
+                        [d["Viajes_Plan_Dia"] == 1, d["Viajes_Plan_Dia"] == 2],
+                        ["1 Vuelta", "2 Vueltas"],
+                        default="3 Vueltas",
+                    )
+                if _bx_cd:
+                    d = d[d["Operacion"].astype(int).astype(str).isin(set(_bx_cd))]
+                if _bx_cat != "Todas":
+                    d = d[d["Categoria_Jornada"].astype(str) == _bx_cat]
+                if _bx_tv:
+                    _tv_p_bx = {"1 tienda": "1T", "2 tiendas": "2T", "3 tiendas": "3T", "Rutas +3 tiendas": "Rutas+3"}
+                    _mask_tv_bx = pd.Series(False, index=d.index)
+                    for _tvi in _bx_tv:
+                        _mask_tv_bx = _mask_tv_bx | d["Detalle_Viajes_Dia"].fillna("").str.contains(_tv_p_bx[_tvi], regex=False)
+                    d = d[_mask_tv_bx]
+                if _bx_cam:
+                    d = d[d["Tipo_Vehiculo"].astype(str).isin(set(_bx_cam))]
+                if _bx_rot:
+                    d = d[d["Vueltas_Label"].isin(set(_bx_rot))]
+                return d
+
+            _df_bx = _apply_b3_filters(jornadas_clean_s6)
+            _df_bx_tot = _apply_b3_filters(jornadas_all_s6)
 
             if not _df_bx.empty:
                 _dim_map_bx = {
@@ -9501,19 +9523,13 @@ with tab6:
 
                 if _dcol_bx == "Operacion":
                     _df_bx["Operacion"] = "CD " + _df_bx["Operacion"].astype(int).astype(str)
-
-                st.caption(
-                    "**¿Qué suma cada componente en la Composición Mediana de la Jornada?**  \n"
-                    "• **`Med. CD (hs)`**: suma de las estadías en CD de **todos los viajes del día** (en rotación 2, suma las 2 cargas en CD).  \n"
-                    "• **`Med. Viaje (hs)`**: tiempo total en ruta sumando **todos los viajes del día** (`CD → Tiendas`, excluye retorno).  \n"
-                    "• **`Med. Tiendas (hs)`**: suma de las estadías de descarga en **todas las tiendas** del día.  \n"
-                    "• **`Med. Entre Vueltas (hs)` / `Retorno`**: tiempo transcurrido entre el fin de un viaje y el ingreso al CD del siguiente."
-                )
+                    _df_bx_tot["Operacion"] = "CD " + _df_bx_tot["Operacion"].astype(int).astype(str)
 
                 # Composición mediana apilada (CD + Ruta + Tiendas + Entre Vueltas)
                 _grp_comp = [_dcol_bx] if _scol_bx is None else [_dcol_bx, _scol_bx]
+                _tot_by_grp = _df_bx_tot.groupby(_grp_comp, as_index=False).size().rename(columns={"size": "Jornadas_Totales"})
                 _comp_tbl = _df_bx.groupby(_grp_comp, as_index=False).agg(
-                    Jornadas=("Duracion_Jornada_hs", "count"),
+                    Jornadas_Analizadas=("Duracion_Jornada_hs", "count"),
                     Med_KMS_Dia=("KMS_Dia", "median"),
                     Med_Tiendas_Dia=("Tiendas_Dia", "median"),
                     J_CD_hs=("J_CD_hs", "median"),
@@ -9523,10 +9539,12 @@ with tab6:
                     Med_Duracion_hs=("Duracion_Jornada_hs", "median"),
                     P90_Duracion_hs=("Duracion_Jornada_hs", lambda s: s.quantile(0.9)),
                 )
+                _comp_tbl = _comp_tbl.merge(_tot_by_grp, on=_grp_comp, how="left")
+                _comp_tbl["Jornadas_Totales"] = _comp_tbl["Jornadas_Totales"].fillna(_comp_tbl["Jornadas_Analizadas"]).astype(int)
                 _comp_tbl["_x_comp"] = (
-                    _comp_tbl[_dcol_bx].astype(str)
+                    _comp_tbl[_dcol_bx].astype(str) + "<br>(n=" + _comp_tbl["Jornadas_Analizadas"].astype(int).astype(str) + ")"
                     if _scol_bx is None
-                    else (_comp_tbl[_dcol_bx].astype(str) + " · " + _comp_tbl[_scol_bx].astype(str))
+                    else (_comp_tbl[_dcol_bx].astype(str) + " · " + _comp_tbl[_scol_bx].astype(str) + "<br>(n=" + _comp_tbl["Jornadas_Analizadas"].astype(int).astype(str) + ")")
                 )
 
                 fig_comp_b3 = go.Figure()
@@ -9555,9 +9573,11 @@ with tab6:
                     st.plotly_chart(_fig_bx_main, use_container_width=True)
 
                 # Tabla resumen de composición
-                _cols_show_c3 = _grp_comp + ["Jornadas", "Med_KMS_Dia", "Med_Tiendas_Dia", "J_CD_hs", "J_Ruta_hs", "J_Tiendas_hs", "J_Entre_Vueltas_hs", "Med_Duracion_hs", "P90_Duracion_hs"]
+                _cols_show_c3 = _grp_comp + ["Jornadas_Totales", "Jornadas_Analizadas", "Med_KMS_Dia", "Med_Tiendas_Dia", "J_CD_hs", "J_Ruta_hs", "J_Tiendas_hs", "J_Entre_Vueltas_hs", "Med_Duracion_hs", "P90_Duracion_hs"]
                 _ren_c3 = {
                     _dcol_bx: _bx_dim_lbl,
+                    "Jornadas_Totales": "Jornadas Totales",
+                    "Jornadas_Analizadas": "Jornadas Analizadas",
                     "Med_KMS_Dia": "Med. km/Día",
                     "Med_Tiendas_Dia": "Med. Tiendas/Día",
                     "J_CD_hs": "Med. CD (hs)",
@@ -9718,7 +9738,7 @@ with tab6:
                 _sel_tv_t6 = st.selectbox("Tipo Viaje:", options=["Todos", "1 tienda", "2 tiendas", "3 tiendas", "Rutas +3 tiendas"], index=0, key="s6_traz_tv")
             _df_tr_tv = _df_tr_cat if _sel_tv_t6 == "Todos" else _df_tr_cat[_df_tr_cat["Tipo_Viaje"] == _sel_tv_t6]
             with _tf0:
-                _sel_rng_t6 = st.selectbox("Rango J.:", options=["Todos", "< 6h", "6–9h", "9–12h", "> 12h"], index=0, key="s6_traz_rng")
+                _sel_rng_t6 = st.selectbox("Rango Jornada:", options=["Todos", "< 6h", "6–9h", "9–12h", "> 12h"], index=0, key="s6_traz_rng")
             _df_tr0 = _df_tr_tv if _sel_rng_t6 == "Todos" else _df_tr_tv[_df_tr_tv["_j_rng"] == _sel_rng_t6]
 
             _f_opts_t6 = ["Todas"] + sorted([x for x in _df_tr0["_f_str"].unique().tolist() if x], key=lambda s: pd.to_datetime(s, format="%d/%m/%y", errors="coerce"), reverse=True)
