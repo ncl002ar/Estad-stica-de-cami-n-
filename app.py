@@ -523,7 +523,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 107):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 108):
     # 1. Lectura de archivos Excel
     df_a_raw = _read_excel_cached_parquet(amrepa_bytes, sheet_name=0, cache_tag="amrepa")
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -3027,7 +3027,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v107")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v108")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -10099,11 +10099,17 @@ with tab6:
 
                         # Enriquecer con Motivo Detectado desde r1_df (las limpias) y marcar el resto como Excluido
                         if not _j_r1_all_base.empty:
-                            _clean_mot_map = r1_df.set_index(["Operacion", "Fecha_Reparto", "Dominio_Clean"])["Causa_Rot1"].to_dict() if not r1_df.empty else {}
-                            _j_r1_all_base["Causa_Rot1"] = [
-                                _clean_mot_map.get((op, fr, dm), "Excluido de análisis (s/datos o fuera de rango)")
-                                for op, fr, dm in zip(_j_r1_all_base["Operacion"], _j_r1_all_base["Fecha_Reparto"], _j_r1_all_base["Dominio_Clean"])
-                            ]
+                            if not r1_df.empty:
+                                _r1_idx_df = r1_df.set_index(["Operacion", "Fecha_Reparto", "Dominio_Clean"])
+                                _clean_mot_map = _r1_idx_df["Causa_Rot1"].to_dict()
+                                _keys_r1 = list(zip(_j_r1_all_base["Operacion"], _j_r1_all_base["Fecha_Reparto"], _j_r1_all_base["Dominio_Clean"]))
+                                _j_r1_all_base["Causa_Rot1"] = [_clean_mot_map.get(k, "Excluido de análisis (s/datos o fuera de rango)") for k in _keys_r1]
+                                for _jc in ["J_CD_hs", "J_Ruta_hs", "J_Tiendas_hs"]:
+                                    if _jc in _r1_idx_df.columns:
+                                        _jc_map = _r1_idx_df[_jc].to_dict()
+                                        _j_r1_all_base[_jc] = [_jc_map.get(k, np.nan) for k in _keys_r1]
+                            else:
+                                _j_r1_all_base["Causa_Rot1"] = "Excluido de análisis (s/datos o fuera de rango)"
 
                             # Mapear Tiendas y Localidades concatenadas por Ref_Clean desde dq_stores_filt
                             _refs_r1 = set()
