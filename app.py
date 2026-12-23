@@ -523,7 +523,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 106):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 107):
     # 1. Lectura de archivos Excel
     df_a_raw = _read_excel_cached_parquet(amrepa_bytes, sheet_name=0, cache_tag="amrepa")
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -3027,7 +3027,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v106")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v107")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -10081,15 +10081,68 @@ with tab6:
                             )
                             st.plotly_chart(fig_causas, use_container_width=True)
 
-                    # 3C. Bitácora de Casos Puntuales de Rotación 1 ("¿Qué hizo ese camión ese día?")
+                    # 3C. Bitácora de Casos Puntuales de Rotación 1 (100% de las jornadas Rot. 1 Cercana)
                     st.markdown("#### 🔍 Bitácora de Casos Puntuales — ¿Qué hizo cada camión en su jornada de Rotación 1?")
                     with st.container():
+                        # Base completa de Rotación 1 Cercana (incluye excluidas o sin datos de estadía)
+                        _j_r1_all_base = jornadas_all_s6[
+                            (jornadas_all_s6["Categoria_Jornada"] == "Cercana")
+                            & (jornadas_all_s6["Viajes_Plan_Dia"] == 1)
+                        ].copy() if not jornadas_all_s6.empty else pd.DataFrame()
+                        if not _j_r1_all_base.empty:
+                            if not incl_rutas_r1:
+                                _j_r1_all_base = _j_r1_all_base[~_j_r1_all_base["Detalle_Viajes_Dia"].fillna("").str.contains("Rutas", na=False)].copy()
+                            if cd_r1_ms:
+                                _j_r1_all_base = _j_r1_all_base[_j_r1_all_base["Operacion"].astype(int).astype(str).isin(set(cd_r1_ms))].copy()
+                            if tv_r1_sel != "Todos":
+                                _j_r1_all_base = _j_r1_all_base[_j_r1_all_base["Tipo_Vehiculo"].fillna("Sin dato").astype(str) == tv_r1_sel].copy()
+
+                        # Enriquecer con Motivo Detectado desde r1_df (las limpias) y marcar el resto como Excluido
+                        if not _j_r1_all_base.empty:
+                            _clean_mot_map = r1_df.set_index(["Operacion", "Fecha_Reparto", "Dominio_Clean"])["Causa_Rot1"].to_dict() if not r1_df.empty else {}
+                            _j_r1_all_base["Causa_Rot1"] = [
+                                _clean_mot_map.get((op, fr, dm), "Excluido de análisis (s/datos o fuera de rango)")
+                                for op, fr, dm in zip(_j_r1_all_base["Operacion"], _j_r1_all_base["Fecha_Reparto"], _j_r1_all_base["Dominio_Clean"])
+                            ]
+
+                            # Mapear Tiendas y Localidades concatenadas por Ref_Clean desde dq_stores_filt
+                            _refs_r1 = set()
+                            for _rf_s in _j_r1_all_base["Refs_Viajes_Dia"].dropna():
+                                for _rf in str(_rf_s).split("|"):
+                                    if _rf.strip():
+                                        _refs_r1.add(_rf.strip())
+                            _st_r1_sub = dq_stores_filt[dq_stores_filt["Ref_Clean"].isin(_refs_r1)][["Ref_Clean", "Tienda_Cod", "Localidad"]].copy() if (_refs_r1 and not dq_stores_filt.empty) else pd.DataFrame()
+                            _tda_map_r1, _loc_map_r1 = {}, {}
+                            if not _st_r1_sub.empty:
+                                for _rk, _rg in _st_r1_sub.groupby("Ref_Clean"):
+                                    _t_list = [str(x).strip() for x in _rg["Tienda_Cod"].dropna().unique().tolist() if str(x).strip() and str(x).strip() != "nan"]
+                                    _l_list = [str(x).strip() for x in _rg["Localidad"].dropna().unique().tolist() if str(x).strip() and str(x).strip() not in ("nan", "Sin dato")]
+                                    _tda_map_r1[_rk] = ", ".join(_t_list) if _t_list else "S/D"
+                                    _loc_map_r1[_rk] = ", ".join(_l_list) if _l_list else "S/D"
+
+                            def _concat_from_refs(refs_str, lut_map):
+                                if pd.isna(refs_str) or not str(refs_str).strip():
+                                    return "S/D"
+                                vals = []
+                                for _rf in str(refs_str).split("|"):
+                                    v = lut_map.get(_rf.strip(), "")
+                                    if v and v != "S/D" and v not in vals:
+                                        vals.append(v)
+                                return ", ".join(vals) if vals else "S/D"
+
+                            _j_r1_all_base["Tiendas"] = _j_r1_all_base["Refs_Viajes_Dia"].apply(lambda s: _concat_from_refs(s, _tda_map_r1))
+                            _j_r1_all_base["Localidades"] = _j_r1_all_base["Refs_Viajes_Dia"].apply(lambda s: _concat_from_refs(s, _loc_map_r1))
+                        else:
+                            _j_r1_all_base = r1_df.copy()
+                            _j_r1_all_base["Tiendas"] = "S/D"
+                            _j_r1_all_base["Localidades"] = "S/D"
+
                         b_c1, b_c2, b_c3 = st.columns([1.0, 1.2, 1.0])
                         internos_r1_opts = ["Todos"] + sorted(
-                            r1_df["Interno_Clean"].dropna().unique().tolist(),
-                            key=lambda x: (0, int(x)) if x.isdigit() else (1, x),
+                            _j_r1_all_base["Interno_Clean"].dropna().unique().tolist(),
+                            key=lambda x: (0, int(x)) if str(x).isdigit() else (1, str(x)),
                         )
-                        causas_r1_opts = ["Todas"] + sorted(r1_df["Causa_Rot1"].dropna().unique().tolist())
+                        causas_r1_opts = ["Todas"] + sorted(_j_r1_all_base["Causa_Rot1"].dropna().unique().tolist())
                         with b_c1:
                             int_bit_sel = st.selectbox("Filtrar por Interno:", options=internos_r1_opts, index=0, key="s6_bit_int")
                         with b_c2:
@@ -10097,11 +10150,11 @@ with tab6:
                         with b_c3:
                             fecha_bit_opts = ["Todas"] + [
                                 pd.Timestamp(d).strftime("%d/%m/%Y")
-                                for d in sorted(r1_df["Fecha_Reparto"].dropna().unique(), reverse=True)
+                                for d in sorted(_j_r1_all_base["Fecha_Reparto"].dropna().unique(), reverse=True)
                             ]
                             fecha_bit_sel = st.selectbox("Filtrar por Fecha:", options=fecha_bit_opts, index=0, key="s6_bit_fecha")
 
-                        bit_df = r1_df.copy()
+                        bit_df = _j_r1_all_base.copy()
                         if int_bit_sel != "Todos":
                             bit_df = bit_df[bit_df["Interno_Clean"] == int_bit_sel].copy()
                         if causa_bit_sel != "Todas":
@@ -10113,9 +10166,28 @@ with tab6:
                             bit_df = bit_df.sort_values(["Fecha_Reparto", "Operacion", "Interno_Clean"], ascending=[False, True, True]).copy()
                             bit_df["CD"] = bit_df["Operacion"].astype(int).astype(str)
                             bit_df["Fecha"] = bit_df["Fecha_Reparto"].dt.strftime("%d/%m/%Y")
-                            bit_df["Inicio CD"] = pd.to_datetime(bit_df["Inicio_Jornada"], errors="coerce").dt.strftime("%H:%M").fillna("")
-                            bit_df["Salida CD"] = pd.to_datetime(bit_df["Salida_CD_1er_Viaje"], errors="coerce").dt.strftime("%H:%M").fillna("")
-                            bit_df["Fin Últ. Tienda"] = pd.to_datetime(bit_df["Fin_Jornada"], errors="coerce").dt.strftime("%H:%M").fillna("")
+                            bit_df["Inicio CD"] = pd.to_datetime(bit_df["Inicio_Jornada"], errors="coerce").dt.strftime("%H:%M").fillna("S/D")
+                            bit_df["Salida CD"] = pd.to_datetime(bit_df["Salida_CD_1er_Viaje"], errors="coerce").dt.strftime("%H:%M").fillna("S/D")
+                            bit_df["Fin Últ. Tienda"] = pd.to_datetime(bit_df["Fin_Jornada"], errors="coerce").dt.strftime("%H:%M").fillna("S/D")
+
+                            def _fmt_sd_num(s, dec=2):
+                                return s.apply(lambda v: f"{float(v):.{dec}f}" if pd.notna(v) else "S/D")
+
+                            for _c_src, _c_dst, _dec in [
+                                ("KMS_Dia", "KMS", 1),
+                                ("J_CD_hs", "CD (hs)", 2),
+                                ("J_Ruta_hs", "Viaje (hs)", 2),
+                                ("J_Tiendas_hs", "Tiendas (hs)", 2),
+                                ("Duracion_Jornada_hs", "Total (hs)", 2),
+                            ]:
+                                if _c_src in bit_df.columns:
+                                    bit_df[_c_dst] = _fmt_sd_num(bit_df[_c_src], _dec)
+                                else:
+                                    bit_df[_c_dst] = "S/D"
+
+                            _n_bit_tot = int(len(bit_df))
+                            _n_bit_excl = int((bit_df["Causa_Rot1"] == "Excluido de análisis (s/datos o fuera de rango)").sum())
+                            _n_bit_ok = _n_bit_tot - _n_bit_excl
 
                             bit_view = bit_df[
                                 [
@@ -10126,14 +10198,16 @@ with tab6:
                                     "Tipo_Vehiculo",
                                     "Refs_Viajes_Dia",
                                     "Tiendas_Dia",
-                                    "KMS_Dia",
+                                    "Tiendas",
+                                    "Localidades",
+                                    "KMS",
                                     "Inicio CD",
                                     "Salida CD",
                                     "Fin Últ. Tienda",
-                                    "J_CD_hs",
-                                    "J_Ruta_hs",
-                                    "J_Tiendas_hs",
-                                    "Duracion_Jornada_hs",
+                                    "CD (hs)",
+                                    "Viaje (hs)",
+                                    "Tiendas (hs)",
+                                    "Total (hs)",
                                     "Causa_Rot1",
                                 ]
                             ].rename(
@@ -10141,16 +10215,14 @@ with tab6:
                                     "Interno_Clean": "Interno",
                                     "Tipo_Vehiculo": "Camión",
                                     "Refs_Viajes_Dia": "Viaje (Ref)",
-                                                                        "Tiendas_Dia": "Cant. Tiendas",
-                                    "KMS_Dia": "KMS",
-                                    "J_CD_hs": "CD (hs)",
-                                    "J_Ruta_hs": "Viaje (hs)",
-                                    "J_Tiendas_hs": "Tiendas (hs)",
-                                    "Duracion_Jornada_hs": "Total (hs)",
+                                    "Tiendas_Dia": "Cant. Tiendas",
                                     "Causa_Rot1": "Motivo Detectado",
                                 }
                             )
-                            st.caption(f"Mostrando **{len(bit_view):,}** jornadas de Rotación 1.")
+                            st.caption(
+                                f"Mostrando **{_n_bit_tot:,}** jornadas de Rotación 1 "
+                                f"(**{_n_bit_ok:,}** analizadas | **{_n_bit_excl:,}** excluidas o sin datos)."
+                            )
                             st.dataframe(bit_view, use_container_width=True, hide_index=True)
 
                             # Exportación directa disponible desde el ícono de descarga de la tabla
