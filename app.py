@@ -523,7 +523,34 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 111):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 112):
+    import json
+    def _h_bytes(b):
+        return hashlib.md5(b[:65536] + str(len(b)).encode()).hexdigest()[:10] if b else "none"
+    _cache_dir = os.path.join(tempfile.gettempdir(), "camion_proc_parquet_v112")
+    _sig = f"{_schema_v}_{_h_bytes(amrepa_bytes)}_{_h_bytes(unigis_bytes)}_{_h_bytes(nomina_bytes)}_{_h_bytes(zona_bytes)}_{_h_bytes(sial_bytes)}"
+    _sig_dir = os.path.join(_cache_dir, _sig)
+    _manifest_p = os.path.join(_sig_dir, "manifest.json")
+    _df_keys = ["master_trips", "dup_detail", "invalid_detail", "stores_gps", "dq_stores", "dq_cd_orig", "dq_trips", "trips_pre_s5", "audit_raw_u", "sial_lut"]
+    if HAS_PARQUET and os.path.exists(_manifest_p):
+        try:
+            _loaded = {}
+            for _dk in _df_keys:
+                _loaded[_dk] = pd.read_parquet(os.path.join(_sig_dir, f"{_dk}.parquet"))
+            with open(_manifest_p, "r", encoding="utf-8") as _mf:
+                _mdata = json.load(_mf)
+            _loaded["meta_filters"] = {
+                "all_months": _mdata["all_months"],
+                "weeks_map": pd.read_parquet(os.path.join(_sig_dir, "weeks_map.parquet")),
+                "min_date": pd.to_datetime(_mdata["min_date"]).date(),
+                "max_date": pd.to_datetime(_mdata["max_date"]).date(),
+                "all_ops": _mdata["all_ops"],
+                "all_trans": _mdata["all_trans"],
+            }
+            return _loaded
+        except Exception:
+            pass
+
     # 1. Lectura de archivos Excel
     df_a_raw = _read_excel_cached_parquet(amrepa_bytes, sheet_name=0, cache_tag="amrepa")
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -1444,7 +1471,7 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
         "all_trans": sorted(master_trips["Transportista"].dropna().unique().tolist()),
     }
 
-    return {
+    _res_dict = {
         "master_trips": master_trips,
         "dup_detail": dup_detail,
         "invalid_detail": invalid_detail,
@@ -1457,6 +1484,26 @@ def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes
         "sial_lut": sial_lut,
         "meta_filters": meta_filters,
     }
+    if HAS_PARQUET:
+        try:
+            os.makedirs(_sig_dir, exist_ok=True)
+            for _dk in _df_keys:
+                _res_dict[_dk].to_parquet(os.path.join(_sig_dir, f"{_dk}.parquet"), index=False)
+            meta_filters["weeks_map"].to_parquet(os.path.join(_sig_dir, "weeks_map.parquet"), index=False)
+            with open(_manifest_p, "w", encoding="utf-8") as _mf:
+                json.dump(
+                    {
+                        "all_months": meta_filters["all_months"],
+                        "min_date": str(meta_filters["min_date"]),
+                        "max_date": str(meta_filters["max_date"]),
+                        "all_ops": [int(x) if hasattr(x, "item") else x for x in meta_filters["all_ops"]],
+                        "all_trans": meta_filters["all_trans"],
+                    },
+                    _mf,
+                )
+        except Exception:
+            pass
+    return _res_dict
 
 
 
@@ -1720,7 +1767,7 @@ def _add_clean_box_traces(
     return (min(w_min_all) if w_min_all else None), (max(w_max_all) if w_max_all else None)
 
 
-@st.cache_data(show_spinner=False, max_entries=1, ttl=300)
+@st.cache_data(show_spinner=False, max_entries=8)
 def _build_grouped_boxplot_cached(
     df_clean: pd.DataFrame,
     df_tot: pd.DataFrame | None,
@@ -2185,7 +2232,7 @@ def build_viajes_jornadas_excel(df_v_res, df_j_res, df_v_clean, df_j_clean, df_j
 
 
 
-@st.cache_data(show_spinner=False, max_entries=1, ttl=300)
+@st.cache_data(show_spinner=False, max_entries=8)
 def _clean_estadias_cached(
     df_in: pd.DataFrame,
     min_est_directo: int,
@@ -2270,7 +2317,7 @@ def _clean_estadias_cached(
     return st_clean, stats
 
 
-@st.cache_data(show_spinner=False, max_entries=1, ttl=300)
+@st.cache_data(show_spinner=False, max_entries=8)
 def _rank_tiendas_s3_cached(
     df_all_s3: pd.DataFrame,
     st_clean_s3: pd.DataFrame,
@@ -2381,7 +2428,7 @@ def _rank_tiendas_s3_cached(
 
 
 
-@st.cache_data(show_spinner=False, max_entries=1, ttl=300)
+@st.cache_data(show_spinner=False, max_entries=8)
 def _rank_internos_s4_cached(
     df_all_s3: pd.DataFrame,
     st_clean_s3: pd.DataFrame,
@@ -2528,7 +2575,7 @@ def _rank_internos_s4_cached(
     return agg_u[cols_out].sort_values("Demora Extra (min)", ascending=False).reset_index(drop=True)
 
 
-@st.cache_data(show_spinner=False, max_entries=1, ttl=300)
+@st.cache_data(show_spinner=False, max_entries=8)
 def _filter_all_datasets_cached(
     _data_dict: dict,
     d_start: pd.Timestamp,
@@ -2605,7 +2652,7 @@ def _filter_all_datasets_cached(
     )
 
 
-@st.cache_data(show_spinner=False, max_entries=1, ttl=300)
+@st.cache_data(show_spinner=False, max_entries=8)
 def _clean_tramos_s4_cached(
     dq_stores_filt: pd.DataFrame,
     dq_trips_filt: pd.DataFrame,
@@ -2686,7 +2733,7 @@ def _clean_tramos_s4_cached(
     return tr_st, tr_clean_all, tr_ret_real_clean, tr_ret_u_clean
 
 
-@st.cache_data(show_spinner=False, max_entries=1, ttl=300)
+@st.cache_data(show_spinner=False, max_entries=8)
 def _eval_viajes_jornadas_s5_cached(
     trips_pre_filt: pd.DataFrame,
     cd_std_items: tuple,
@@ -3031,7 +3078,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v111")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v112")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -10669,7 +10716,7 @@ with tab6:
 # =============================================================================
 # SOLAPA 7: AUDITORÍA DIARIA Y CONTROL ESTADÍSTICO DE DATOS (MULTI-DOMINIO)
 # =============================================================================
-@st.cache_data(show_spinner=False, max_entries=1, ttl=300)
+@st.cache_data(show_spinner=False, max_entries=8)
 def _build_daily_audit_df_cached(df_day_u: pd.DataFrame) -> pd.DataFrame:
     if df_day_u.empty:
         return pd.DataFrame()
