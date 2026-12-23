@@ -523,7 +523,7 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 103):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 104):
     # 1. Lectura de archivos Excel
     df_a_raw = _read_excel_cached_parquet(amrepa_bytes, sheet_name=0, cache_tag="amrepa")
     xls_u = pd.ExcelFile(io.BytesIO(unigis_bytes))
@@ -3027,7 +3027,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v103")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v104")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -9950,7 +9950,7 @@ with tab6:
                     _es_ruta_larga = (j_cerc_sub["Tiendas_Dia"] >= 3) | (j_cerc_sub["KMS_Dia"] > 80.0)
                     cond_causas_r1 = [
                         j_cerc_sub["Viajes_Plan_Dia"] >= 2,
-                        _es_ruta_larga & bool(inc_rutas_r1),
+                        _es_ruta_larga & bool(incl_rutas_r1),
                         _cd_hs_r1 > 1.5,
                         _tda_hs_r1 > 1.0,
                         j_cerc_sub["_hr_sal_cd"] >= 10.0,
@@ -9973,16 +9973,21 @@ with tab6:
                     n_r2 = int(len(r2_df))
                     pct_r1 = (n_r1 / tot_c_sub * 100) if tot_c_sub > 0 else 0.0
 
+                    _dt_ini_cd_r1 = pd.to_datetime(r1_df["Inicio_Jornada"], errors="coerce") if not r1_df.empty else pd.Series(dtype="datetime64[ns]")
+                    _hr_ini_cd_r1 = _dt_ini_cd_r1.dt.hour + _dt_ini_cd_r1.dt.minute / 60.0
+                    med_ini_hr = float(_hr_ini_cd_r1.median()) if not _hr_ini_cd_r1.dropna().empty else np.nan
+                    ini_hhmm = f"{int(med_ini_hr):02d}:{int(round((med_ini_hr % 1) * 60)) % 60:02d} hs" if pd.notna(med_ini_hr) else "S/D"
+
                     med_sal_hr = float(r1_df["_hr_sal_cd"].median()) if not r1_df.empty else np.nan
                     sal_hhmm = f"{int(med_sal_hr):02d}:{int(round((med_sal_hr % 1) * 60)) % 60:02d} hs" if pd.notna(med_sal_hr) else "S/D"
 
                     med_fin_hr = float(r1_df["_hr_fin_j"].median()) if not r1_df.empty else np.nan
                     fin_hhmm = f"{int(med_fin_hr):02d}:{int(round((med_fin_hr % 1) * 60)) % 60:02d} hs" if pd.notna(med_fin_hr) else "S/D"
 
-                    n_oportunidad = int((r1_df["Causa_Rot1"] == "4. Sub-utilizado con margen (libre <=14:30 hs)").sum())
+                    n_oportunidad = int((r1_df["Causa_Rot1"] == "5. Sub-utilizado con margen (libre <=14:30 hs)").sum())
                     pct_oport = (n_oportunidad / n_r1 * 100) if n_r1 > 0 else 0.0
 
-                    rk_k1, rk_k2, rk_k3, rk_k4 = st.columns(4)
+                    rk_k1, rk_k_ini, rk_k2, rk_k3, rk_k4 = st.columns(5)
                     with rk_k1:
                         st.markdown(
                             _kpi_card_html(
@@ -9991,6 +9996,17 @@ with tab6:
                                 f"Rotación 2+: {_fmt_int(n_r2)} ({_fmt_pct(100 - pct_r1)})",
                                 "#dc2626" if pct_r1 > 60 else "#d97706",
                                 f"Sobre <b>{_fmt_int(tot_c_sub)}</b> jornadas Cercanas evaluadas",
+                            ),
+                            unsafe_allow_html=True,
+                        )
+                    with rk_k_ini:
+                        st.markdown(
+                            _kpi_card_html(
+                                "Hora Entrada CD (Rot. 1 P50)",
+                                ini_hhmm,
+                                "Ingreso al depósito (1er viaje)",
+                                "#0891b2",
+                                "Inicio real de la jornada",
                             ),
                             unsafe_allow_html=True,
                         )
@@ -10031,94 +10047,79 @@ with tab6:
                     # 3A. Gráfico Día por Día (Rotación 1 vs. Rotación 2 en Cercanas) + Desglose de Causas
                     g_r1_c1, g_r1_c2 = st.columns([1.45, 1.0])
                     with g_r1_c1:
-                        gran_r1 = st.radio(
-                            "Evolución de Rotación 1 vs. Rotación 2 por:",
-                            options=["Día", "Semana"],
-                            index=0,
-                            horizontal=True,
-                            key="s6_r1_gran",
-                        )
-                        d_ev = j_cerc_sub.copy()
-                        if gran_r1 == "Día":
-                            sems_r1_disp = (
-                                d_ev[["Semana_Sort", "Semana_Label"]]
-                                .drop_duplicates()
-                                .sort_values("Semana_Sort")["Semana_Label"]
-                                .tolist()
+                        r1_lc1, r1_lc2, r1_lc3 = st.columns([1.05, 0.95, 0.8])
+                        with r1_lc1:
+                            _r1_dim_lbl = st.selectbox(
+                                "Agrupar Rotación 1 por:",
+                                ["CD", "Día", "Semana", "Tipo de Camión"],
+                                index=0,
+                                key="s6_r1_stack_dim",
                             )
-                            def_sems_r1 = sems_r1_disp[-2:] if len(sems_r1_disp) >= 2 else sems_r1_disp
-                            sems_r1_sel = st.multiselect(
-                                "Semanas visibles en evolución diaria (por defecto últimas 2):",
-                                options=sems_r1_disp,
-                                default=def_sems_r1,
-                                key="s6_r1_sems",
+                        with r1_lc2:
+                            _r1_cut_lbl = st.selectbox(
+                                "Cortes de barras:",
+                                ["Rango de Jornada (hs)", "Rango Estadía CD (min)"],
+                                index=0,
+                                key="s6_r1_stack_cut",
                             )
-                            if sems_r1_sel:
-                                d_ev = d_ev[d_ev["Semana_Label"].isin(sems_r1_sel)].copy()
-                            d_ev["_ps"] = d_ev["Fecha_Reparto"].dt.floor("D")
-                            d_ev["_pl"] = d_ev["_ps"].dt.dayofweek.map(dias_es) + " " + d_ev["_ps"].dt.strftime("%d/%m")
+                        with r1_lc3:
+                            _r1_modo = st.radio("Ver en:", ["Cantidad", "%"], index=0, horizontal=True, key="s6_r1_stack_modo")
+
+                        _dr1_p = r1_df.copy()
+                        if not _dr1_p.empty:
+                            if _r1_dim_lbl == "CD":
+                                _dr1_p["_gx"] = "CD " + _dr1_p["Operacion"].astype(int).astype(str)
+                                _gx_ord = sorted(_dr1_p["_gx"].unique().tolist())
+                            elif _r1_dim_lbl == "Día":
+                                _dr1_p["_ps"] = _dr1_p["Fecha_Reparto"].dt.floor("D")
+                                _dr1_p["_gx"] = _dr1_p["_ps"].dt.dayofweek.map(dias_es) + " " + _dr1_p["_ps"].dt.strftime("%d/%m")
+                                _gx_ord = _dr1_p[["_ps", "_gx"]].drop_duplicates().sort_values("_ps")["_gx"].tolist()
+                            elif _r1_dim_lbl == "Semana":
+                                _dr1_p["_gx"] = _dr1_p["Semana_Label"].astype(str)
+                                _gx_ord = _dr1_p[["Semana_Sort", "_gx"]].drop_duplicates().sort_values("Semana_Sort")["_gx"].tolist()
+                            else:
+                                _dr1_p["_gx"] = _dr1_p["Tipo_Vehiculo"].fillna("Sin dato").astype(str)
+                                _gx_ord = sorted(_dr1_p["_gx"].unique().tolist())
+
+                            if _r1_cut_lbl == "Rango de Jornada (hs)":
+                                _r1_cats = ["< 5 hs", "5–7 hs", "7–9 hs", "> 9 hs"]
+                                _r1_cols = {"< 5 hs": "#16a34a", "5–7 hs": "#2563eb", "7–9 hs": "#f59e0b", "> 9 hs": "#dc2626"}
+                                _dr1_p["_rng"] = np.select(
+                                    [_dr1_p["Duracion_Jornada_hs"] < 5.0, _dr1_p["Duracion_Jornada_hs"] < 7.0, _dr1_p["Duracion_Jornada_hs"] < 9.0],
+                                    _r1_cats[:3],
+                                    default=_r1_cats[3],
+                                )
+                            else:
+                                _r1_cats = ["< 60 min", "60–90 min", "90–120 min", "> 120 min"]
+                                _r1_cols = {"< 60 min": "#16a34a", "60–90 min": "#2563eb", "90–120 min": "#f59e0b", "> 120 min": "#dc2626"}
+                                _cd_m = pd.to_numeric(_dr1_p["J_CD_hs"], errors="coerce").fillna(0.0) * 60.0
+                                _dr1_p["_rng"] = np.select(
+                                    [_cd_m < 60.0, _cd_m < 90.0, _cd_m < 120.0],
+                                    _r1_cats[:3],
+                                    default=_r1_cats[3],
+                                )
+
+                            _piv_r1s = pd.crosstab(_dr1_p["_gx"], _dr1_p["_rng"]).reindex(index=_gx_ord, columns=_r1_cats, fill_value=0)
+                            _piv_r1p = (_piv_r1s.div(_piv_r1s.sum(axis=1).replace(0, np.nan), axis=0) * 100.0) if _r1_modo == "%" else _piv_r1s
+                            fig_r1_stk = go.Figure()
+                            for _rc_name in _r1_cats:
+                                _yv = _piv_r1p[_rc_name]
+                                _tx = [f"{v:.0f}%" if (_r1_modo == "%" and v >= 8) else (f"{int(v)}" if (_r1_modo == "Cantidad" and v > 0) else "") for v in _yv]
+                                fig_r1_stk.add_trace(
+                                    go.Bar(x=_piv_r1p.index.tolist(), y=_yv, name=_rc_name, marker_color=_r1_cols[_rc_name], text=_tx, textposition="inside")
+                                )
+                            fig_r1_stk.update_layout(
+                                barmode="stack",
+                                title=dict(text=f"Rotación 1 por {_r1_dim_lbl} — {_r1_cut_lbl}", y=0.96, yanchor="top"),
+                                height=340,
+                                margin=dict(l=15, r=15, t=68, b=30),
+                                xaxis=dict(type="category", tickangle=-25 if len(_gx_ord) > 8 else 0),
+                                yaxis=dict(range=[0, 102]) if _r1_modo == "%" else None,
+                                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0, traceorder="normal"),
+                            )
+                            st.plotly_chart(fig_r1_stk, use_container_width=True)
                         else:
-                            d_ev["_ps"] = d_ev["Semana_Sort"]
-                            d_ev["_pl"] = d_ev["Semana_Label"]
-
-                        agg_r1_t = (
-                            d_ev.groupby(["_ps", "_pl"], as_index=False)
-                            .agg(
-                                R2=("Tipo_Rot", lambda s: int((s == "Rotación 2+").sum())),
-                                R1=("Tipo_Rot", lambda s: int((s == "Rotación 1").sum())),
-                                Tot=("Tipo_Rot", "count"),
-                            )
-                            .sort_values("_ps")
-                        )
-                        agg_r1_t["Pct_R2"] = np.where(agg_r1_t["Tot"] > 0, (agg_r1_t["R2"] / agg_r1_t["Tot"] * 100).round(1), 0.0)
-
-                        fig_r1_ev = make_subplots(specs=[[{"secondary_y": True}]])
-                        fig_r1_ev.add_trace(
-                            go.Bar(
-                                x=agg_r1_t["_pl"],
-                                y=agg_r1_t["R2"],
-                                name="2 Vueltas",
-                                marker_color="#16a34a",
-                                text=agg_r1_t["R2"],
-                                textposition="inside",
-                            ),
-                            secondary_y=False,
-                        )
-                        fig_r1_ev.add_trace(
-                            go.Bar(
-                                x=agg_r1_t["_pl"],
-                                y=agg_r1_t["R1"],
-                                name="1 Vuelta",
-                                marker_color="#f59e0b",
-                                text=agg_r1_t["R1"],
-                                textposition="inside",
-                            ),
-                            secondary_y=False,
-                        )
-                        fig_r1_ev.add_trace(
-                            go.Scatter(
-                                x=agg_r1_t["_pl"],
-                                y=agg_r1_t["Pct_R2"],
-                                name="% Rotación 2",
-                                mode="lines+markers+text",
-                                text=[f"{p:.0f}%" for p in agg_r1_t["Pct_R2"]],
-                                textposition="top center",
-                                line=dict(color="#1d4ed8", width=2.5),
-                                marker=dict(size=7, color="#1d4ed8"),
-                            ),
-                            secondary_y=True,
-                        )
-                        fig_r1_ev.update_layout(
-                            barmode="stack",
-                            title=dict(text="Evolución Diaria: 2 Vueltas vs. 1 Vuelta", y=0.97, yanchor="top"),
-                            height=380,
-                            margin=dict(l=15, r=15, t=45, b=20),
-                            xaxis=dict(tickangle=-35 if len(agg_r1_t) > 10 else 0),
-                            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, traceorder="normal"),
-                        )
-                        fig_r1_ev.update_yaxes(title_text="Cantidad de Jornadas", secondary_y=False)
-                        fig_r1_ev.update_yaxes(title_text="% Rotación 2", range=[0, 115], showgrid=False, secondary_y=True)
-                        st.plotly_chart(fig_r1_ev, use_container_width=True)
+                            st.info("Sin jornadas de Rotación 1 para los filtros seleccionados.")
 
                     with g_r1_c2:
                         st.markdown("**Motivos Detectados en Rotación 1**")
