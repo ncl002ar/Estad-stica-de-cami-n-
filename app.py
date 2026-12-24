@@ -523,11 +523,11 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 114):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 115):
     import json
     def _h_bytes(b):
         return hashlib.md5(b[:65536] + str(len(b)).encode()).hexdigest()[:10] if b else "none"
-    _cache_dir = os.path.join(tempfile.gettempdir(), "camion_proc_parquet_v114")
+    _cache_dir = os.path.join(tempfile.gettempdir(), "camion_proc_parquet_v115")
     _sig = f"{_schema_v}_{_h_bytes(amrepa_bytes)}_{_h_bytes(unigis_bytes)}_{_h_bytes(nomina_bytes)}_{_h_bytes(zona_bytes)}_{_h_bytes(sial_bytes)}"
     _sig_dir = os.path.join(_cache_dir, _sig)
     _manifest_p = os.path.join(_sig_dir, "manifest.json")
@@ -3089,7 +3089,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v114")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v115")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -10234,13 +10234,29 @@ with tab6:
                                 _r1_idx_df = r1_df.set_index(["Operacion", "Fecha_Reparto", "Dominio_Clean"])
                                 _clean_mot_map = _r1_idx_df["Causa_Rot1"].to_dict()
                                 _keys_r1 = list(zip(_j_r1_all_base["Operacion"], _j_r1_all_base["Fecha_Reparto"], _j_r1_all_base["Dominio_Clean"]))
-                                _j_r1_all_base["Causa_Rot1"] = [_clean_mot_map.get(k, "Excluido (s/datos o rango)") for k in _keys_r1]
+                                def _det_mot_excl(_row_b):
+                                    _cd_ok = bool(getattr(_row_b, "CD_Real_OK_Flag", True)) if "CD_Real_OK_Flag" in _j_r1_all_base.columns else pd.notna(getattr(_row_b, "Inicio_Jornada", np.nan))
+                                    _t_ok = bool(getattr(_row_b, "Todas_Tiendas_OK", True)) if "Todas_Tiendas_OK" in _j_r1_all_base.columns else True
+                                    _sal_cd = pd.to_datetime(getattr(_row_b, "Salida_CD_1er_Viaje", pd.NaT), errors="coerce")
+                                    _fin_t = pd.to_datetime(getattr(_row_b, "Fin_Jornada", pd.NaT), errors="coerce")
+                                    if pd.isna(getattr(_row_b, "Inicio_Jornada", pd.NaT)) or not _cd_ok:
+                                        return "Excluido: Falta dato CD"
+                                    if pd.isna(_fin_t) or not _t_ok:
+                                        return "Excluido: Falta dato tienda"
+                                    if pd.notna(_sal_cd) and pd.notna(_fin_t) and _fin_t < _sal_cd:
+                                        return "Excluido: Solape horario"
+                                    return "Excluido: Fuera de rango"
+
+                                _j_r1_all_base["Causa_Rot1"] = [
+                                    _clean_mot_map[k] if k in _clean_mot_map else _det_mot_excl(_rb)
+                                    for k, _rb in zip(_keys_r1, _j_r1_all_base.itertuples(index=False))
+                                ]
                                 for _jc in ["J_CD_hs", "J_Ruta_hs", "J_Tiendas_hs"]:
                                     if _jc in _r1_idx_df.columns:
                                         _jc_map = _r1_idx_df[_jc].to_dict()
                                         _j_r1_all_base[_jc] = [_jc_map.get(k, np.nan) for k in _keys_r1]
                             else:
-                                _j_r1_all_base["Causa_Rot1"] = "Excluido (s/datos o rango)"
+                                _j_r1_all_base["Causa_Rot1"] = "Excluido: Sin datos completos"
 
                             # Mapear Tiendas y Localidades concatenadas por Ref_Clean desde dq_stores_filt
                             _refs_r1 = set()
@@ -10305,7 +10321,12 @@ with tab6:
                             bit_df["Fecha"] = bit_df["Fecha_Reparto"].dt.strftime("%d/%m/%Y")
                             bit_df["Inicio CD"] = pd.to_datetime(bit_df["Inicio_Jornada"], errors="coerce").dt.strftime("%H:%M").fillna("S/D")
                             bit_df["Salida CD"] = pd.to_datetime(bit_df["Salida_CD_1er_Viaje"], errors="coerce").dt.strftime("%H:%M").fillna("S/D")
-                            bit_df["Fin Últ. Tienda"] = pd.to_datetime(bit_df["Fin_Jornada"], errors="coerce").dt.strftime("%H:%M").fillna("S/D")
+                            _fin_tda_raw = pd.to_datetime(bit_df["Fin_Jornada"], errors="coerce")
+                            _ok_fin_b = bit_df["Todos_Viajes_OK"].fillna(False) if "Todos_Viajes_OK" in bit_df.columns else pd.Series(True, index=bit_df.index)
+                            bit_df["Fin Últ. Tienda"] = [
+                                dt.strftime("%H:%M") if (bool(ok) and pd.notna(dt)) else "S/D"
+                                for dt, ok in zip(_fin_tda_raw, _ok_fin_b)
+                            ]
 
                             def _fmt_sd_num(s, dec=2):
                                 return s.apply(lambda v: f"{float(v):.{dec}f}" if pd.notna(v) else "S/D")
@@ -10331,7 +10352,7 @@ with tab6:
                                     bit_df[_c_dst] = "S/D"
 
                             _n_bit_tot = int(len(bit_df))
-                            _n_bit_excl = int((bit_df["Causa_Rot1"] == "Excluido (s/datos o rango)").sum())
+                            _n_bit_excl = int(bit_df["Causa_Rot1"].astype(str).str.startswith("Excluido").sum())
                             _n_bit_ok = _n_bit_tot - _n_bit_excl
 
                             bit_view = bit_df[
