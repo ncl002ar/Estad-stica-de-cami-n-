@@ -523,11 +523,11 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 116):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 117):
     import json
     def _h_bytes(b):
         return hashlib.md5(b[:65536] + str(len(b)).encode()).hexdigest()[:10] if b else "none"
-    _cache_dir = os.path.join(tempfile.gettempdir(), "camion_proc_parquet_v116")
+    _cache_dir = os.path.join(tempfile.gettempdir(), "camion_proc_parquet_v117")
     _sig = f"{_schema_v}_{_h_bytes(amrepa_bytes)}_{_h_bytes(unigis_bytes)}_{_h_bytes(nomina_bytes)}_{_h_bytes(zona_bytes)}_{_h_bytes(sial_bytes)}"
     _sig_dir = os.path.join(_cache_dir, _sig)
     _manifest_p = os.path.join(_sig_dir, "manifest.json")
@@ -3089,7 +3089,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v116")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v117")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -10238,14 +10238,14 @@ with tab6:
                                     _ini_cd = pd.to_datetime(getattr(_row_b, "Inicio_Jornada", pd.NaT), errors="coerce")
                                     _sal_cd = pd.to_datetime(getattr(_row_b, "Salida_CD_1er_Viaje", pd.NaT), errors="coerce")
                                     _fin_t = pd.to_datetime(getattr(_row_b, "Fin_Jornada", pd.NaT), errors="coerce")
-                                    _cd_ok = bool(getattr(_row_b, "CD_Real_OK_Flag", True)) if "CD_Real_OK_Flag" in _j_r1_all_base.columns else pd.notna(_ini_cd)
-                                    _t_ok = bool(getattr(_row_b, "Todas_Tiendas_OK", True)) if "Todas_Tiendas_OK" in _j_r1_all_base.columns else True
-                                    if pd.isna(_ini_cd) or not _cd_ok:
+                                    _cd_ok = pd.notna(_ini_cd)
+                                    _t_ok = pd.notna(_fin_t) and bool(getattr(_row_b, "Todos_Viajes_OK", True))
+                                    if not _cd_ok:
                                         return "Excluido: Sin datos de CD"
-                                    if pd.isna(_fin_t) or not _t_ok:
+                                    if not _t_ok:
                                         return "Excluido: Falta dato tienda"
                                     if pd.notna(_sal_cd) and pd.notna(_fin_t) and _fin_t < _sal_cd:
-                                        return f"Excluido: Fin tda ({_fin_t.strftime('%H:%M')}) < Sal. CD ({_sal_cd.strftime('%H:%M')})"
+                                        return f"Excluido: Fin tda ({_fin_t.strftime('%d/%m %H:%M')}) < Sal. CD ({_sal_cd.strftime('%d/%m %H:%M')})"
                                     return "Excluido: Fuera de rango"
 
                                 _j_r1_all_base["Causa_Rot1"] = [
