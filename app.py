@@ -523,11 +523,11 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 121):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 122):
     import json
     def _h_bytes(b):
         return hashlib.md5(b[:65536] + str(len(b)).encode()).hexdigest()[:10] if b else "none"
-    _cache_dir = os.path.join(tempfile.gettempdir(), "camion_proc_parquet_v121")
+    _cache_dir = os.path.join(tempfile.gettempdir(), "camion_proc_parquet_v122")
     _sig = f"{_schema_v}_{_h_bytes(amrepa_bytes)}_{_h_bytes(unigis_bytes)}_{_h_bytes(nomina_bytes)}_{_h_bytes(zona_bytes)}_{_h_bytes(sial_bytes)}"
     _sig_dir = os.path.join(_cache_dir, _sig)
     _manifest_p = os.path.join(_sig_dir, "manifest.json")
@@ -3089,7 +3089,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v121")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v122")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -7267,7 +7267,17 @@ with tab4:
                 st.caption("Mediana en minutos de traslado **`CD → 1ª Tienda`** según la hora de salida del CD.")
                 _hm_1 = df_tplot.dropna(subset=["_loc_1ra", "dt_fin_cd_Final", "Tiempo_CD_1ra_min"]).copy()
                 if not _hm_1.empty:
-                    _hm1_c1, _hm1_c2 = st.columns([1.6, 1.0])
+                    _hm1_cd_opts = sorted(_hm_1["Operacion"].dropna().astype(int).astype(str).unique().tolist())
+                    _hm1_cd_default = [c for c in ["501", "503", "514"] if c in _hm1_cd_opts]
+                    _hm1_c0, _hm1_c1, _hm1_c2 = st.columns([1.0, 1.45, 0.95])
+                    with _hm1_c0:
+                        _hm_1_cds_sel = st.multiselect(
+                            "CD(s):",
+                            options=_hm1_cd_opts,
+                            default=_hm1_cd_default,
+                            placeholder="Todos",
+                            key="s4_hm1_cds_ms",
+                        )
                     with _hm1_c1:
                         _hm_1_dim_opt = st.radio(
                             "Agrupar filas del mapa de calor por:",
@@ -7288,6 +7298,8 @@ with tab4:
                             horizontal=True,
                             key="s4_hm1_cat_radio",
                         )
+                    if _hm_1_cds_sel:
+                        _hm_1 = _hm_1[_hm_1["Operacion"].astype(int).astype(str).isin(set(_hm_1_cds_sel))].copy()
                     if _hm_1_cat_opt != "Todas" and "Categoria" in _hm_1.columns:
                         _hm_1 = _hm_1[_hm_1["Categoria"].astype(str) == _hm_1_cat_opt].copy()
                 if not _hm_1.empty:
