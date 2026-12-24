@@ -523,11 +523,11 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 122):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 123):
     import json
     def _h_bytes(b):
         return hashlib.md5(b[:65536] + str(len(b)).encode()).hexdigest()[:10] if b else "none"
-    _cache_dir = os.path.join(tempfile.gettempdir(), "camion_proc_parquet_v122")
+    _cache_dir = os.path.join(tempfile.gettempdir(), "camion_proc_parquet_v123")
     _sig = f"{_schema_v}_{_h_bytes(amrepa_bytes)}_{_h_bytes(unigis_bytes)}_{_h_bytes(nomina_bytes)}_{_h_bytes(zona_bytes)}_{_h_bytes(sial_bytes)}"
     _sig_dir = os.path.join(_cache_dir, _sig)
     _manifest_p = os.path.join(_sig_dir, "manifest.json")
@@ -3089,7 +3089,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v122")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v123")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -11423,6 +11423,31 @@ with tab7:
         # =========================================================================
         # KPIs EJECUTIVOS ORDENADOS DE LO MACRO AL DETALLE OPERATIVO
         # =========================================================================
+        # 0. Cruce informativo con SIAL para identificar viajes con Estadía CD recuperada
+        _sial_lut_s7 = data.get("sial_lut", pd.DataFrame(columns=["Ref_Clean", "SIAL_Estadia_min"]))
+        if not _sial_lut_s7.empty and "Ref_Clean" in df_s7_view.columns:
+            _sial_valid_refs_s7 = set(
+                _sial_lut_s7[
+                    _sial_lut_s7["SIAL_Estadia_min"].notna()
+                    & (_sial_lut_s7["SIAL_Estadia_min"] >= 15.0)
+                    & (_sial_lut_s7["SIAL_Estadia_min"] <= 480.0)
+                ]["Ref_Clean"].dropna().astype(str).unique().tolist()
+            )
+        else:
+            _sial_valid_refs_s7 = set()
+
+        _sin_cd_mask_s7 = df_s7_view["Todos_Los_Hallazgos"].str.contains("Sin Estadía CD", na=False)
+        _has_sial_s7 = df_s7_view["Ref_Clean"].fillna("").astype(str).isin(_sial_valid_refs_s7)
+        df_s7_view = df_s7_view.copy()
+        df_s7_view["Fuente_CD"] = np.where(
+            _has_sial_s7,
+            "SIAL",
+            np.where(_sin_cd_mask_s7, "Sin dato", "UNIGIS"),
+        )
+        _sial_rec_trips_set = set(df_s7_view[_sin_cd_mask_s7 & _has_sial_s7]["Id Viaje"].unique())
+        sial_rec_trips_cnt = int(len(_sial_rec_trips_set))
+        sial_rec_int_cnt = int(df_s7_view[df_s7_view["Id Viaje"].isin(_sial_rec_trips_set)]["Interno"].nunique()) if sial_rec_trips_cnt > 0 else 0
+
         # 1. Macro: Contadores WMS Faltantes en TMS
         wms_faltantes_d = int(len(wms_gap_day))
         tda_wms_falt_d = int(wms_gap_day["Tiendas_WMS"].sum()) if not wms_gap_day.empty else 0
@@ -11472,13 +11497,17 @@ with tab7:
                 unsafe_allow_html=True,
             )
         with s7_k2:
+            _sial_line_k2 = (
+                f"<b>{_fmt_int(pure_ok_trips_cnt)}</b> 100% OK + <b>{_fmt_int(len(warn_only_trips_set))}</b> c/ adv. | <b>{_fmt_int(len(crit_trips_set))}</b> crítica"
+                + (f"<br><span style='color:#16a34a; font-weight:700;'>+{_fmt_int(sial_rec_trips_cnt)} recuperados por SIAL</span>" if sial_rec_trips_cnt > 0 else "")
+            )
             st.markdown(
                 _kpi_card_html(
                     "2. Viajes TMS Limpios (Base OK)",
                     f"{_fmt_int(clean_trips_cnt)} / {_fmt_int(tot_trips_d)}",
                     f"{_fmt_pct(pct_clean_trips_d)} aptos para estadística",
                     "#16a34a" if pct_clean_trips_d >= 80 else "#d97706",
-                    f"<b>{_fmt_int(pure_ok_trips_cnt)}</b> 100% OK + <b>{_fmt_int(len(warn_only_trips_set))}</b> c/ adv. | <b>{_fmt_int(len(crit_trips_set))}</b> crítica",
+                    _sial_line_k2,
                 ),
                 unsafe_allow_html=True,
             )
@@ -11498,7 +11527,7 @@ with tab7:
                 _kpi_card_html(
                     "4. Estadías y Secuencia",
                     _fmt_int(est_sec_d),
-                    f"Inv. CD/Tda: <b>{n_inv_ord}</b> · Sin Est. CD: <b>{n_sin_cd}</b>",
+                    f"Inv. CD/Tda: <b>{n_inv_ord}</b> · Sin Est. CD: <b>{n_sin_cd}</b>" + (f" (<span style='color:#16a34a;'>-{sial_rec_trips_cnt} SIAL</span>)" if sial_rec_trips_cnt > 0 else ""),
                     "#7c3aed" if est_sec_d > 0 else "#16a34a",
                     f"Est. Tda/CD rango: <b>{n_est_tda}</b> · Solape/Sec.: <b>{n_sol_sal}</b>",
                 ),
@@ -11524,7 +11553,7 @@ with tab7:
         st.markdown("### 1. Pareto de Incidencias Detectadas")
         st.caption(
             "Ordenado estrictamente de mayor a menor cantidad de **Viajes Únicos** afectados. "
-            "**Rojo = Incongruencia crítica** (excluye el viaje/parada de la base limpia) · **Ámbar = Advertencia operativa** (informativo, no excluye el viaje)."
+            "**Rojo = Incongruencia crítica** (excluye el viaje/parada de la base limpia) · **Ámbar = Advertencia operativa** (informativo, no excluye el viaje) · **Verde = Recuperado por SIAL** (estadía CD rescatada)."
         )
 
         SEVERITY_MASTER = {
@@ -11589,6 +11618,18 @@ with tab7:
                 .sort_values(["Viajes", "Líneas", "Incidencia"], ascending=[False, False, True])
                 .reset_index(drop=True)
             )
+            if sial_rec_trips_cnt > 0:
+                _sial_row = pd.DataFrame([{
+                    "Severidad": "✅ Recuperado",
+                    "Incidencia": "Recuperado por SIAL (Estadía CD)",
+                    "Viajes": sial_rec_trips_cnt,
+                    "Líneas": sial_rec_trips_cnt,
+                    "Internos": sial_rec_int_cnt,
+                    "Tiendas": 0,
+                }])
+                hal_summary = pd.concat([hal_summary, _sial_row], ignore_index=True).sort_values(
+                    ["Viajes", "Líneas", "Incidencia"], ascending=[False, False, True]
+                ).reset_index(drop=True)
             hal_summary["% s/ Viajes Día"] = (
                 (hal_summary["Viajes"] / tot_trips_d * 100).round(1) if tot_trips_d > 0 else 0.0
             )
@@ -11602,7 +11643,7 @@ with tab7:
                         y=hal_chart_df["Incidencia"],
                         orientation="h",
                         marker_color=[
-                            "#dc2626" if e.startswith("🚨") else "#f59e0b"
+                            "#dc2626" if e.startswith("🚨") else ("#16a34a" if e.startswith("✅") else "#f59e0b")
                             for e in hal_chart_df["Severidad"]
                         ],
                         text=hal_chart_df["Viajes"],
@@ -11646,6 +11687,7 @@ with tab7:
                 Tiendas_Plan=("Tipo de Zona", lambda s: int(s.isin(["Tienda", "Sin zona"]).sum())),
                 Tiendas_OK=("visita_efectiva", lambda s: int((s & df_s7_view.loc[s.index, "Tipo de Zona"].isin(["Tienda", "Sin zona"])).sum())),
                 KMS_Total=("KMS Total Viaje_num", "first"),
+                Fuente_CD=("Fuente_CD", "first"),
             )
             .sort_values(["Max_Sev", "Total_Incidencias", "Operacion", "Id Viaje"], ascending=[False, False, True, True])
         )
@@ -11682,9 +11724,11 @@ with tab7:
                 "Tiendas_OK",
                 "Tiendas_Plan",
                 "KMS_Total",
+                "Fuente_CD",
             ]
         ].rename(
             columns={
+                "Fuente_CD": "Fuente CD",
                 "Total_Incidencias": "Cant. Incid.",
                 "Hallazgos_Viaje": "Todos los Hallazgos del Viaje",
                 "Tipo_Vehiculo": "Camión",
