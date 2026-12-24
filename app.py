@@ -523,11 +523,11 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 120):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 121):
     import json
     def _h_bytes(b):
         return hashlib.md5(b[:65536] + str(len(b)).encode()).hexdigest()[:10] if b else "none"
-    _cache_dir = os.path.join(tempfile.gettempdir(), "camion_proc_parquet_v120")
+    _cache_dir = os.path.join(tempfile.gettempdir(), "camion_proc_parquet_v121")
     _sig = f"{_schema_v}_{_h_bytes(amrepa_bytes)}_{_h_bytes(unigis_bytes)}_{_h_bytes(nomina_bytes)}_{_h_bytes(zona_bytes)}_{_h_bytes(sial_bytes)}"
     _sig_dir = os.path.join(_cache_dir, _sig)
     _manifest_p = os.path.join(_sig_dir, "manifest.json")
@@ -3089,7 +3089,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v120")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v121")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -7267,17 +7267,30 @@ with tab4:
                 st.caption("Mediana en minutos de traslado **`CD → 1ª Tienda`** según la hora de salida del CD.")
                 _hm_1 = df_tplot.dropna(subset=["_loc_1ra", "dt_fin_cd_Final", "Tiempo_CD_1ra_min"]).copy()
                 if not _hm_1.empty:
-                    _hm_1_dim_opt = st.radio(
-                        "Agrupar filas del mapa de calor por:",
-                        options=[
-                            "Top 15 localidades más visitadas",
-                            "Top 15 localidades mayor tiempo (mediana)",
-                            "Operación (CD)",
-                        ],
-                        index=0,
-                        horizontal=True,
-                        key="s4_hm1_dim_radio",
-                    )
+                    _hm1_c1, _hm1_c2 = st.columns([1.6, 1.0])
+                    with _hm1_c1:
+                        _hm_1_dim_opt = st.radio(
+                            "Agrupar filas del mapa de calor por:",
+                            options=[
+                                "Top 15 localidades más visitadas",
+                                "Top 15 localidades mayor tiempo (mediana)",
+                                "Operación (CD)",
+                            ],
+                            index=0,
+                            horizontal=True,
+                            key="s4_hm1_dim_radio",
+                        )
+                    with _hm1_c2:
+                        _hm_1_cat_opt = st.radio(
+                            "Categoría:",
+                            options=["Todas", "Cercana", "Lejana"],
+                            index=0,
+                            horizontal=True,
+                            key="s4_hm1_cat_radio",
+                        )
+                    if _hm_1_cat_opt != "Todas" and "Categoria" in _hm_1.columns:
+                        _hm_1 = _hm_1[_hm_1["Categoria"].astype(str) == _hm_1_cat_opt].copy()
+                if not _hm_1.empty:
                     _hm_1["_hr_sal"] = _hm_1["dt_fin_cd_Final"].dt.hour
                     if _hm_1_dim_opt == "Operación (CD)":
                         _hm_1["_hm_idx"] = "CD " + _hm_1["Operacion"].astype(int).astype(str)
@@ -7361,6 +7374,76 @@ with tab4:
                         })
                     _hm1_tbl_acc = pd.DataFrame(_rows_hm1_acc).sort_values("Mediana (min)", ascending=False)
                     st.dataframe(_hm1_tbl_acc, use_container_width=True, hide_index=True)
+
+                    # Tabla detalle de cada viaje incluido en el mapa de calor (filtrable por fila y hora)
+                    st.markdown("##### 🔍 Detalle de Viajes del Mapa de Calor")
+                    _hm1_dd_c1, _hm1_dd_c2, _hm1_dd_c3 = st.columns([1.2, 0.8, 1.0])
+                    with _hm1_dd_c1:
+                        _hm1_grp_sel = st.selectbox(
+                            "Fila (CD / Localidad):",
+                            options=["Todas"] + _hm1_tbl_acc["Grupo"].tolist(),
+                            index=0,
+                            key="s4_hm1_dd_grp",
+                        )
+                    with _hm1_dd_c2:
+                        _hm1_hr_sel = st.selectbox(
+                            "Hora de Salida del CD:",
+                            options=["Todas"] + [f"{int(h):02d}h" for h in sorted(_hm_1["_hr_sal"].dropna().unique().tolist())],
+                            index=0,
+                            key="s4_hm1_dd_hr",
+                        )
+                    with _hm1_dd_c3:
+                        _hm1_int_sel = st.selectbox(
+                            "Interno:",
+                            options=["Todos"] + sorted([str(i) for i in _hm_1["Interno"].dropna().unique().tolist() if str(i) not in ("", "nan")]),
+                            index=0,
+                            key="s4_hm1_dd_int",
+                        )
+                    _hm1_det = _hm_1.copy()
+                    if _hm1_grp_sel != "Todas":
+                        _hm1_det = _hm1_det[_hm1_det["_hm_idx"].astype(str) == str(_hm1_grp_sel)]
+                    if _hm1_hr_sel != "Todas":
+                        _hm1_det = _hm1_det[_hm1_det["_hr_sal"] == int(_hm1_hr_sel.replace("h", ""))]
+                    if _hm1_int_sel != "Todos":
+                        _hm1_det = _hm1_det[_hm1_det["Interno"].astype(str) == str(_hm1_int_sel)]
+
+                    if not _hm1_det.empty:
+                        _hm1_det["Fecha"] = _hm1_det["Fecha_Reparto"].dt.strftime("%d/%m/%y").fillna("")
+                        _hm1_det["CD"] = _hm1_det["Operacion"].astype(int).astype(str)
+                        _hm1_det["Salida CD"] = _hm1_det["dt_fin_cd_Final"].dt.strftime("%H:%M").fillna("S/D")
+                        _hm1_det["Llegada 1ªT"] = _hm1_det["_dt_ini_1ra"].dt.strftime("%H:%M").fillna("S/D")
+                        _hm1_det["Tiempo (min)"] = _hm1_det["Tiempo_CD_1ra_min"].round(0)
+                        _hm1_det["Kms 1ªT"] = _hm1_det["_kms_1ra"].round(1)
+                        _hm1_det["Kms Tot."] = _hm1_det["KMS_Total"].round(1)
+                        _hm1_det["Vel. (km/h)"] = _hm1_det["Vel_1ra_kmh"].round(1)
+                        _det_cols_hm1 = [
+                            "Fecha", "CD", "Ref_Clean", "Interno", "Dominio", "Tipo_Vehiculo",
+                            "Categoria", "Tipo_Viaje", "Tiendas_Plan_Viaje", "_tda_1ra", "_loc_1ra",
+                            "Salida CD", "Llegada 1ªT", "Tiempo (min)", "Kms 1ªT", "Kms Tot.", "Vel. (km/h)", "Fuente_1ra_Tda"
+                        ]
+                        _det_cols_hm1 = [c for c in _det_cols_hm1 if c in _hm1_det.columns]
+                        st.caption(f"Mostrando **{len(_hm1_det):,}** viajes (ordenados de mayor a menor tiempo `CD → 1ª Tienda`).")
+                        st.dataframe(
+                            _hm1_det.sort_values("Tiempo (min)", ascending=False).head(600)[_det_cols_hm1].rename(columns={
+                                "Ref_Clean": "Contador Transp.",
+                                "Tipo_Vehiculo": "Camión",
+                                "Categoria": "Categoría",
+                                "Tipo_Viaje": "Viaje",
+                                "Tiendas_Plan_Viaje": "Tdas.",
+                                "_tda_1ra": "1ª Tienda",
+                                "_loc_1ra": "Localidad",
+                                "Fuente_1ra_Tda": "Fuente",
+                            }),
+                            use_container_width=True,
+                            hide_index=True,
+                            column_config={
+                                "Fecha": st.column_config.TextColumn("Fecha", pinned=True),
+                                "CD": st.column_config.TextColumn("CD", pinned=True, width="small"),
+                                "Interno": st.column_config.TextColumn("Interno", pinned=True, width="small"),
+                            },
+                        )
+                    else:
+                        st.info("No hay viajes para los filtros de detalle seleccionados.")
                 else:
                     st.info("No hay suficientes salidas con horario real para armar el mapa de calor.")
         else:
