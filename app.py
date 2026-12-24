@@ -523,11 +523,11 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 117):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 119):
     import json
     def _h_bytes(b):
         return hashlib.md5(b[:65536] + str(len(b)).encode()).hexdigest()[:10] if b else "none"
-    _cache_dir = os.path.join(tempfile.gettempdir(), "camion_proc_parquet_v117")
+    _cache_dir = os.path.join(tempfile.gettempdir(), "camion_proc_parquet_v119")
     _sig = f"{_schema_v}_{_h_bytes(amrepa_bytes)}_{_h_bytes(unigis_bytes)}_{_h_bytes(nomina_bytes)}_{_h_bytes(zona_bytes)}_{_h_bytes(sial_bytes)}"
     _sig_dir = os.path.join(_cache_dir, _sig)
     _manifest_p = os.path.join(_sig_dir, "manifest.json")
@@ -3089,7 +3089,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v117")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v119")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -6887,7 +6887,7 @@ with tab4:
         # Constantes estadísticas fijas
         _MIN_VEL_S4, _MAX_VEL_S4 = 5.0, 110.0
         _MIN_DIST_S4 = 0.5
-        _MIN_CD_S4, _MAX_CD_S4 = 15.0, 240.0
+        _MIN_CD_S4, _MAX_CD_S4 = 15.0, 480.0
 
         sial_lut_df = data.get("sial_lut", pd.DataFrame(columns=["Ref_Clean", "SIAL_dt_ini", "SIAL_dt_fin", "SIAL_Estadia_min", "SIAL_Novedad"]))
 
@@ -7264,14 +7264,36 @@ with tab4:
 
                 # Mapa de calor Localidad × Franja horaria de salida del CD
                 st.markdown("#### 🕒 Localidad × Franja Horaria de Salida del CD")
-                st.caption("Mediana en minutos de traslado **`CD → 1ª Tienda`** según la hora de salida del CD (Top 15 localidades por volumen).")
+                st.caption("Mediana en minutos de traslado **`CD → 1ª Tienda`** según la hora de salida del CD.")
                 _hm_1 = df_tplot.dropna(subset=["_loc_1ra", "dt_fin_cd_Final", "Tiempo_CD_1ra_min"]).copy()
                 if not _hm_1.empty:
+                    _hm_1_dim_opt = st.radio(
+                        "Agrupar filas del mapa de calor por:",
+                        options=[
+                            "Top 15 localidades más visitadas",
+                            "Top 15 localidades mayor tiempo (mediana)",
+                            "Operación (CD)",
+                        ],
+                        index=0,
+                        horizontal=True,
+                        key="s4_hm1_dim_radio",
+                    )
                     _hm_1["_hr_sal"] = _hm_1["dt_fin_cd_Final"].dt.hour
-                    _top_locs_hm = _hm_1["_loc_1ra"].value_counts().head(15).index.tolist()
-                    _hm_1 = _hm_1[_hm_1["_loc_1ra"].isin(_top_locs_hm)]
-                    _piv_loc_hr = _hm_1.pivot_table(index="_loc_1ra", columns="_hr_sal", values="Tiempo_CD_1ra_min", aggfunc="median").round(0)
-                    _piv_loc_cnt = _hm_1.pivot_table(index="_loc_1ra", columns="_hr_sal", values="Tiempo_CD_1ra_min", aggfunc="count").fillna(0).astype(int)
+                    if _hm_1_dim_opt == "Operación (CD)":
+                        _hm_1["_hm_idx"] = "CD " + _hm_1["Operacion"].astype(int).astype(str)
+                    elif _hm_1_dim_opt == "Top 15 localidades mayor tiempo (mediana)":
+                        _l_stats_hm = _hm_1.groupby("_loc_1ra")["Tiempo_CD_1ra_min"].agg(["count", "median"])
+                        _top_locs_hm = _l_stats_hm[_l_stats_hm["count"] >= 5].sort_values("median", ascending=False).head(15).index.tolist()
+                        if not _top_locs_hm:
+                            _top_locs_hm = _l_stats_hm.sort_values("median", ascending=False).head(15).index.tolist()
+                        _hm_1 = _hm_1[_hm_1["_loc_1ra"].isin(_top_locs_hm)]
+                        _hm_1["_hm_idx"] = _hm_1["_loc_1ra"].astype(str)
+                    else:
+                        _top_locs_hm = _hm_1["_loc_1ra"].value_counts().head(15).index.tolist()
+                        _hm_1 = _hm_1[_hm_1["_loc_1ra"].isin(_top_locs_hm)]
+                        _hm_1["_hm_idx"] = _hm_1["_loc_1ra"].astype(str)
+                    _piv_loc_hr = _hm_1.pivot_table(index="_hm_idx", columns="_hr_sal", values="Tiempo_CD_1ra_min", aggfunc="median").round(0)
+                    _piv_loc_cnt = _hm_1.pivot_table(index="_hm_idx", columns="_hr_sal", values="Tiempo_CD_1ra_min", aggfunc="count").fillna(0).astype(int)
                     _x_hrs_1 = [f"{int(h):02d}h" for h in _piv_loc_hr.columns]
                     _txt_hm1 = [
                         [f"{int(_piv_loc_hr.loc[r, c])}m<br>({int(_piv_loc_cnt.loc[r, c])})" if pd.notna(_piv_loc_hr.loc[r, c]) else "" for c in _piv_loc_hr.columns]
@@ -7704,32 +7726,7 @@ with tab4:
                 else:
                     st.info("No hay visitas >60 min para los filtros seleccionados.")
 
-                st.markdown("#### 🗺️ Localidad × Interno (Mediana de Estadía en Tienda)")
-                st.caption("Top 12 localidades y Top 15 internos con más visitas para ver si un interno es lento en general o solo en determinadas zonas.")
-                _top_l_bi = _sc["Localidad"].value_counts().head(12).index.tolist()
-                _top_i_bi = _sc["Interno"].value_counts().head(15).index.tolist()
-                _sc_hm = _sc[_sc["Localidad"].isin(_top_l_bi) & _sc["Interno"].isin(_top_i_bi)]
-                if not _sc_hm.empty:
-                    _piv_li = _sc_hm.pivot_table(index="Interno", columns="Localidad", values="Tiempo de Estadia", aggfunc="median").round(0)
-                    _txt_li = [[f"{int(v)}m" if pd.notna(v) else "" for v in row] for row in _piv_li.values]
-                    fig_li = go.Figure(
-                        data=go.Heatmap(
-                            z=_piv_li.values,
-                            x=_piv_li.columns.tolist(),
-                            y=[f"Int. {i}" for i in _piv_li.index.tolist()],
-                            text=_txt_li,
-                            texttemplate="%{text}",
-                            textfont=dict(size=9.5),
-                            xgap=2,
-                            ygap=2,
-                            colorscale=[[0.0, "#15803d"], [0.45, "#4ade80"], [0.5, "#facc15"], [0.75, "#fb923c"], [1.0, "#dc2626"]],
-                            zmin=30,
-                            zmax=120,
-                            colorbar=dict(title="Min."),
-                        )
-                    )
-                    fig_li.update_layout(height=max(320, len(_piv_li.index) * 28 + 90), margin=dict(l=20, r=20, t=30, b=20))
-                    st.plotly_chart(fig_li, use_container_width=True)
+
 
         st.divider()
 
@@ -7875,7 +7872,7 @@ with tab4:
         with st.expander("🔍 Ver Registros Excluidos en Camiones (Auditoría de Limpieza Automática)", expanded=False):
             st.caption(
                 "Reglas fijas aplicadas automáticamente: distancia **`≥ 0,5 km`**, velocidad **`5–110 km/h`**, "
-                "estadía en CD **`15–240 min`** y exclusión de **solapamientos horarios** (salida CD en SIAL posterior a la entrada a 1ª tienda)."
+                "estadía en CD **`15–480 min` (8 hs)** y exclusión de **solapamientos horarios** (salida CD en SIAL posterior a la entrada a 1ª tienda)."
             )
             _excl_mask = ~_ok_1ra
             df_ex4 = tr_raw_s4[_excl_mask].copy()
@@ -8180,18 +8177,18 @@ with tab5:
             key="s5_cat_top_radio",
         )
 
-        (
-            usar_estadia_cd_ajust,
-            cd_std_items,
-            min_cd_j,
-            max_cd_real_j,
-            max_dist_act_km,
-            min_dur_v,
-            max_dur_v,
-            min_dur_j,
-            max_dur_j,
-            tukey_j,
-        ) = _render_shared_cd_scenario_controls("s5")
+        # Reglas fijas automáticas (SIAL prioritario sobre UNIGIS, sin controles ajustables)
+        usar_estadia_cd_ajust = False
+        _ops_s5_f = sorted(trips_pre_filt["Operacion"].dropna().unique().tolist())
+        cd_std_items = tuple((int(op), 90.0) for op in _ops_s5_f)
+        min_cd_j = 15
+        max_cd_real_j = 480
+        max_dist_act_km = 999.0
+        min_dur_v = 0.5
+        max_dur_v = 20.0
+        min_dur_j = 1.0
+        max_dur_j = 20.0
+        tukey_j = True
 
         cd_std_map = dict(cd_std_items)
         med_std_fallback = float(np.mean(list(cd_std_map.values())))
