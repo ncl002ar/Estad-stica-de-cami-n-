@@ -523,11 +523,11 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 113):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 114):
     import json
     def _h_bytes(b):
         return hashlib.md5(b[:65536] + str(len(b)).encode()).hexdigest()[:10] if b else "none"
-    _cache_dir = os.path.join(tempfile.gettempdir(), "camion_proc_parquet_v113")
+    _cache_dir = os.path.join(tempfile.gettempdir(), "camion_proc_parquet_v114")
     _sig = f"{_schema_v}_{_h_bytes(amrepa_bytes)}_{_h_bytes(unigis_bytes)}_{_h_bytes(nomina_bytes)}_{_h_bytes(zona_bytes)}_{_h_bytes(sial_bytes)}"
     _sig_dir = os.path.join(_cache_dir, _sig)
     _manifest_p = os.path.join(_sig_dir, "manifest.json")
@@ -2900,9 +2900,12 @@ def _eval_viajes_jornadas_s5_cached(
         j_df["Viajes_OK_Dia"] = j_df["Viajes_OK_Dia"].astype(int)
         j_df["Viajes_Imputados_Dia"] = j_df["Viajes_Imputados_Dia"].astype(int)
         j_df["Todos_Viajes_OK"] = j_df["Viajes_Plan_Dia"] == j_df["Viajes_OK_Dia"]
-        j_df["Duracion_Jornada_hs"] = (
-            (j_df["Fin_Jornada"] - j_df["Inicio_Jornada"]).dt.total_seconds() / 3600.0
-        ).round(2)
+        _raw_dj_hs = ((j_df["Fin_Jornada"] - j_df["Inicio_Jornada"]).dt.total_seconds() / 3600.0).round(2)
+        j_df["Duracion_Jornada_hs"] = np.where(
+            j_df["Todos_Viajes_OK"].fillna(False) & (_raw_dj_hs.fillna(-1.0) > 0.0),
+            _raw_dj_hs,
+            np.nan,
+        )
         j_df["Entre_Vueltas_hs"] = (
             (j_df["Duracion_Jornada_hs"] - j_df["Suma_Horas_Viajes"]).clip(lower=0.0).round(2)
         )
@@ -3086,7 +3089,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v113")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v114")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -9894,11 +9897,16 @@ with tab6:
                 _v_span["D.V."] = [f"{v:.1f}h" if (ok and pd.notna(v)) else "S/D" for v, ok in zip(_v_hs_raw, _v_comp)]
                 _df_tr3 = _df_tr3.merge(_v_span[["Ref_Clean", "D.V."]], on="Ref_Clean", how="left")
 
-                _traz_view_t6 = _df_tr3[[
+                _traz_view_t6 = (
+                    _df_tr3[[
                         "_f_str", "_int_str", "Dominio", "Ref_Clean", "_rot_dia", "Tipo_Viaje", "Zona", "Localidad",
                         "Lleg.", "I.Desc", "F.Desc", "Sal.", "Est.(m)", "Viaje(m)",
                         "Kms", "Vel.", "D.V.", "D.J.", "_fuente_show"
-                    ]].rename(columns={"_f_str": "Fecha", "_int_str": "Int.", "Dominio": "Dom.", "Ref_Clean": "Ref.", "_rot_dia": "Rot.", "Tipo_Viaje": "Tipo de Viaje", "_fuente_show": "Fte."})
+                    ]]
+                    .rename(columns={"_f_str": "Fecha", "_int_str": "Int.", "Dominio": "Dom.", "Ref_Clean": "Ref.", "_rot_dia": "Rot.", "Tipo_Viaje": "Tipo de Viaje", "_fuente_show": "Fte."})
+                    .fillna("S/D")
+                    .reset_index(drop=True)
+                )
 
                 def _style_traz_ref(df_in_s):
                     _styles = pd.DataFrame("", index=df_in_s.index, columns=df_in_s.columns)
@@ -9913,8 +9921,13 @@ with tab6:
                             _styles.loc[_i_row, :] = "background-color: #e0f2fe;"
                     return _styles
 
+                try:
+                    _traz_display_obj = _traz_view_t6.style.apply(_style_traz_ref, axis=None)
+                except Exception:
+                    _traz_display_obj = _traz_view_t6
+
                 st.dataframe(
-                    _traz_view_t6.style.apply(_style_traz_ref, axis=None),
+                    _traz_display_obj,
                     use_container_width=True,
                     hide_index=True,
                     column_config={
@@ -10305,7 +10318,15 @@ with tab6:
                                 ("Duracion_Jornada_hs", "Total (hs)", 2),
                             ]:
                                 if _c_src in bit_df.columns:
-                                    bit_df[_c_dst] = _fmt_sd_num(bit_df[_c_src], _dec)
+                                    if _c_src == "Duracion_Jornada_hs":
+                                        _todos_ok_b = bit_df["Todos_Viajes_OK"].fillna(False) if "Todos_Viajes_OK" in bit_df.columns else pd.Series(True, index=bit_df.index)
+                                        _dj_vals_b = pd.to_numeric(bit_df[_c_src], errors="coerce")
+                                        bit_df[_c_dst] = [
+                                            f"{float(v):.{_dec}f}" if (bool(ok) and pd.notna(v) and float(v) > 0.0) else "S/D"
+                                            for v, ok in zip(_dj_vals_b, _todos_ok_b)
+                                        ]
+                                    else:
+                                        bit_df[_c_dst] = _fmt_sd_num(bit_df[_c_src], _dec)
                                 else:
                                     bit_df[_c_dst] = "S/D"
 
