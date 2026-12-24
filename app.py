@@ -523,11 +523,11 @@ def _build_sial_lookup(sial_bytes: bytes | None) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=1, show_spinner="Procesando y conciliando bases AMREPA, UNIGIS y Nómina...")
-def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 119):
+def load_and_process_data(amrepa_bytes: bytes, unigis_bytes: bytes, nomina_bytes: bytes | None = None, zona_bytes: bytes | None = None, sial_bytes: bytes | None = None, _schema_v: int = 120):
     import json
     def _h_bytes(b):
         return hashlib.md5(b[:65536] + str(len(b)).encode()).hexdigest()[:10] if b else "none"
-    _cache_dir = os.path.join(tempfile.gettempdir(), "camion_proc_parquet_v119")
+    _cache_dir = os.path.join(tempfile.gettempdir(), "camion_proc_parquet_v120")
     _sig = f"{_schema_v}_{_h_bytes(amrepa_bytes)}_{_h_bytes(unigis_bytes)}_{_h_bytes(nomina_bytes)}_{_h_bytes(zona_bytes)}_{_h_bytes(sial_bytes)}"
     _sig_dir = os.path.join(_cache_dir, _sig)
     _manifest_p = os.path.join(_sig_dir, "manifest.json")
@@ -3089,7 +3089,7 @@ selected_ops = selected_ops_raw if filter_ops_active else all_ops
 # Seccion colapsada al final del sidebar para carga manual / info de base
 st.sidebar.divider()
 with st.sidebar.expander("⚙️ Base de Datos / Carga Manual", expanded=False):
-    st.caption(f"Fuente activa: {fuente_label} · Motor v119")
+    st.caption(f"Fuente activa: {fuente_label} · Motor v120")
     up_a_alt = st.file_uploader("Reemplazar AMREPA (.xlsx)", type=["xlsx"], key="up_a_alt")
     up_u_alt = st.file_uploader("Reemplazar UNIGIS (.xlsx)", type=["xlsx"], key="up_u_alt")
     up_n_alt = st.file_uploader("Cargar / Reemplazar Nómina Flota (.xlsx)", type=["xlsx"], key="up_n_alt")
@@ -7294,11 +7294,22 @@ with tab4:
                         _hm_1["_hm_idx"] = _hm_1["_loc_1ra"].astype(str)
                     _piv_loc_hr = _hm_1.pivot_table(index="_hm_idx", columns="_hr_sal", values="Tiempo_CD_1ra_min", aggfunc="median").round(0)
                     _piv_loc_cnt = _hm_1.pivot_table(index="_hm_idx", columns="_hr_sal", values="Tiempo_CD_1ra_min", aggfunc="count").fillna(0).astype(int)
+                    _piv_loc_tda = _hm_1.pivot_table(index="_hm_idx", columns="_hr_sal", values="_tda_1ra", aggfunc="nunique").fillna(0).astype(int)
+
+                    # Agregar fila TOTAL por hora (igual que en Solapa Estadías)
+                    _tot_hr_m1 = _hm_1.groupby("_hr_sal")["Tiempo_CD_1ra_min"].median().round(0).reindex(_piv_loc_hr.columns)
+                    _tot_hr_c1 = _hm_1.groupby("_hr_sal")["Tiempo_CD_1ra_min"].count().reindex(_piv_loc_cnt.columns, fill_value=0).astype(int)
+                    _tot_hr_t1 = _hm_1.groupby("_hr_sal")["_tda_1ra"].nunique().reindex(_piv_loc_tda.columns, fill_value=0).astype(int)
+                    _piv_loc_hr = pd.concat([_piv_loc_hr, _tot_hr_m1.to_frame("TOTAL").T])
+                    _piv_loc_cnt = pd.concat([_piv_loc_cnt, _tot_hr_c1.to_frame("TOTAL").T])
+                    _piv_loc_tda = pd.concat([_piv_loc_tda, _tot_hr_t1.to_frame("TOTAL").T])
+
                     _x_hrs_1 = [f"{int(h):02d}h" for h in _piv_loc_hr.columns]
                     _txt_hm1 = [
-                        [f"{int(_piv_loc_hr.loc[r, c])}m<br>({int(_piv_loc_cnt.loc[r, c])})" if pd.notna(_piv_loc_hr.loc[r, c]) else "" for c in _piv_loc_hr.columns]
+                        [f"{int(_piv_loc_hr.loc[r, c])}m<br>({int(_piv_loc_cnt.loc[r, c])})" if (pd.notna(_piv_loc_hr.loc[r, c]) and int(_piv_loc_cnt.loc[r, c]) > 0) else "" for c in _piv_loc_hr.columns]
                         for r in _piv_loc_hr.index
                     ]
+                    _cdata_hm1 = np.dstack([_piv_loc_hr.fillna(0).values, _piv_loc_cnt.values, _piv_loc_tda.values])
                     fig_hm_1 = go.Figure(
                         data=go.Heatmap(
                             z=_piv_loc_hr.values,
@@ -7312,16 +7323,44 @@ with tab4:
                             colorscale=[[0.0, "#15803d"], [0.45, "#4ade80"], [0.5, "#facc15"], [0.75, "#fb923c"], [1.0, "#dc2626"]],
                             zmin=20,
                             zmax=90,
-                            colorbar=dict(title="Min."),
+                            colorbar=dict(title="Min (20m→90m+)"),
+                            customdata=_cdata_hm1,
+                            hovertemplate=(
+                                "<b>%{y} — Salida %{x}</b><br>"
+                                "Mediana CD → 1ª Tienda: <b>%{customdata[0]:.0f} min</b><br>"
+                                "Viajes: <b>%{customdata[1]:,.0f}</b><br>"
+                                "Tiendas únicas: <b>%{customdata[2]:,.0f}</b><extra></extra>"
+                            ),
                         )
                     )
                     fig_hm_1.update_layout(
-                        height=max(320, len(_piv_loc_hr.index) * 32 + 90),
+                        height=max(320, len(_piv_loc_hr.index) * 34 + 90),
                         margin=dict(l=20, r=20, t=30, b=20),
                         xaxis_title="Hora de Salida del CD",
                         yaxis_title="",
                     )
                     st.plotly_chart(fig_hm_1, use_container_width=True)
+
+                    # Tabla resumen debajo del mapa de calor (mismo formato que Solapa Estadías)
+                    _rows_hm1_acc = []
+                    for _gv1, _gf1 in _hm_1.groupby("_hm_idx"):
+                        _sv1 = _gf1["Tiempo_CD_1ra_min"].dropna()
+                        _hrm1 = _gf1.groupby("_hr_sal")["Tiempo_CD_1ra_min"].agg(["count", "median"])
+                        _hrv1 = _hrm1[_hrm1["count"] >= 3]
+                        _hrp1 = _hrv1.sort_values("median", ascending=False).head(1) if not _hrv1.empty else _hrm1.sort_values("median", ascending=False).head(1)
+                        _hrp_s1 = f"{int(_hrp1.index[0]):02d}h ({int(round(_hrp1['median'].iloc[0]))}m)" if not _hrp1.empty else "Sin dato"
+                        _rows_hm1_acc.append({
+                            "Grupo": str(_gv1),
+                            "Tiendas Únicas": int(_gf1["_tda_1ra"].nunique()),
+                            "Viajes": int(len(_gf1)),
+                            "Mediana (min)": round(float(_sv1.median()), 0) if not _sv1.empty else 0.0,
+                            "P90 (min)": round(float(np.percentile(_sv1, 90)), 0) if not _sv1.empty else 0.0,
+                            "Hora Pico": _hrp_s1,
+                            "Mediana km": round(float(_gf1["_kms_1ra"].median()), 1) if "_kms_1ra" in _gf1.columns else 0.0,
+                            "Vel. (km/h)": round(float(_gf1["Vel_1ra_kmh"].median()), 1) if "Vel_1ra_kmh" in _gf1.columns else 0.0,
+                        })
+                    _hm1_tbl_acc = pd.DataFrame(_rows_hm1_acc).sort_values("Mediana (min)", ascending=False)
+                    st.dataframe(_hm1_tbl_acc, use_container_width=True, hide_index=True)
                 else:
                     st.info("No hay suficientes salidas con horario real para armar el mapa de calor.")
         else:
